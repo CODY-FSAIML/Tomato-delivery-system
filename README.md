@@ -2,7 +2,7 @@
 
 API-first food delivery dispatch service. Python/FastAPI, PostgreSQL/PostGIS, durable SQL queue, JWT and Server-Sent Events. SQLite is a local development fallback, not the production database.
 
-[Live Azure docs](https://tomato-live-drh8f8f8e5bbgxdf.austriaeast-01.azurewebsites.net/docs) | [Architecture](ARCHITECTURE.md) | [Verification matrix](REQUIREMENTS_MATRIX.md) | [Test evidence](TEST_REPORT.md) | [Walkthrough](WALKTHROUGH.md)
+[Submission and five-minute demo](SUBMISSION.md) | [Verification and monitoring](VERIFICATION.md) | [Live Azure docs](https://tomato-live-drh8f8f8e5bbgxdf.austriaeast-01.azurewebsites.net/docs) | [Architecture](ARCHITECTURE.md) | [Verification matrix](REQUIREMENTS_MATRIX.md) | [Test evidence](TEST_REPORT.md) | [Walkthrough](WALKTHROUGH.md)
 
 ## Quick start
 
@@ -100,7 +100,7 @@ flowchart LR
 
 ## Gemini and Azure bonus settings
 
-Set these App Service environment variables when deployment is approved. Configure GEMINI_API_KEY separately as a secret. Never paste a key into source or commit .env.
+The operator confirmed the Azure provider and model below. The bonus values are the evaluation configuration. Configure GEMINI_API_KEY separately as a secret. Never paste a key into source or commit .env.
 
 ```dotenv
 AI_PROVIDER=gemini
@@ -113,7 +113,7 @@ SURGE_WINDOW=3
 RATE_LIMIT=true
 ```
 
-Use rider_capacity=2 in the evaluator actor request to exercise paired routes. The existing deployment has not been changed. The local default keeps batching and surge off. [Google documents the stable model and function calling](https://ai.google.dev/gemini-api/docs/models/gemini-3.1-flash-lite). With an authorized key in the process environment, run `python scripts/check_model.py` to verify model access and both intents with synthetic data. This makes two potentially billable requests after the model availability check.
+Use rider_capacity=2 in the evaluator actor request to exercise paired routes. No settings were changed during submission preparation. The local default keeps batching and surge off. [Google documents the stable model and function calling](https://ai.google.dev/gemini-api/docs/models/gemini-3.1-flash-lite). With an authorized key in the process environment, run `python scripts/check_model.py` to verify model access and both intents with synthetic data. This makes two potentially billable requests after the model availability check.
 
 ## Tests and simulation
 

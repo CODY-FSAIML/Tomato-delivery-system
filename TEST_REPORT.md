@@ -1,5 +1,36 @@
 # Verification report
 
+## Hosted verification on 2026-12-24
+
+**Verdict: the small Azure functional check passed.** [Azure service](https://tomato-live-drh8f8f8e5bbgxdf.austriaeast-01.azurewebsites.net/docs), merge da889040423ba61251558de1ff2015507782ea04. GitHub confirmed successful [contract tests](https://github.com/CODY-FSAIML/Tomato-delivery-system/actions/runs/51591006810) and [Azure deployment](https://github.com/CODY-FSAIML/Tomato-delivery-system/actions/runs/51591006809). The service has no revision endpoint, so the SHA is attributed from deployment history.
+
+### Hosted observations
+
+Four synthetic evaluation orders were created and delivered across two small scenarios starting at 13:16 and 13:18 UTC. Test actors and orders remain. No records were deleted, no database migration ran and no Azure setting changed. No hosted load test ran.
+
+| Check | Observed result |
+|---|---|
+| Health and API | /health, /ready, /docs and /openapi.json returned 200. All 16 documented API paths present. Required Idempotency-Key and X-Signature headers and text/event-stream response declared. |
+| Auth | Synthetic customer registration 201, login 200, wrong password 401. Missing order credentials 401. Another customer received 403 for both tracking and support. |
+| Creation and payment | Same key and payload returned the original ID with 200. Changed total returned 409. Unpaid acceptance returned 409. A modified signed body returned 401. Valid payment returned 200 and replay returned 409. |
+| Async dispatch | Two concurrent READY responses had no rider. The closer rider received both offers and the farther rider received zero. Parallel acceptance succeeded, repeat acceptance was idempotent. Server timestamps showed 3.05 and 2.49 seconds from READY to acceptance, including polling. |
+| Lifecycle and SSE | PLACED through DELIVERED completed. The stream opened at ACCEPTED, then showed READY, assignment, PICKED_UP, GPS movement and DELIVERED. Snapshot ETA changed from 13 to 12 to 1 to 0 minutes. Both terminal reads omitted live coordinates. |
+| A batching | The shared rider's route showed pickup, pickup, drop, drop. SQL confirmed two payments, two matching accepted offers, one rider, two deliveries and zero remaining active or reserved units. |
+| B surge | One order per zone with one versus two fresh rider slots. The higher-pressure order became READY 3.67 ms later but received its offer 460.92 ms earlier. Database demand and supply query counts each rose from zero to two. Both orders were delivered with zero remaining loads. This is one controlled comparison. |
+| C rate limit | A dedicated customer's first 30 missing-order support requests returned 404 without a model call. Request 31 returned 429 with Retry-After of 42 seconds. |
+
+### Gemini evidence
+
+Azure returned **llm_tool_call** for both support questions. The unpaid order returned PLACED and PAYMENT_PENDING without ETA. The assigned order returned READY and AWAITING_PICKUP with a 13-minute ETA. Neither response used deterministic_tool. The deployment's response schema does not expose provider or model identity. The operator confirmed the current Azure App Service settings as `AI_PROVIDER=gemini` and `AI_MODEL=gemini-3.1-flash-lite`. This confirmation came from the operator, not an independent Azure management query. The response mode proves tool use but cannot identify the model used by each historical request. No runtime configuration was changed.
+
+A separate direct Google check used the locally authorized key and synthetic data. The earlier local gemini-2.5-flash returned metadata but generation failed with HTTP 404 indicating access was unavailable for new users. The fallback was detected. A process-only override to gemini-3.5-flash-lite passed the model check and both actual function calls in scripts/check_model.py. No local or hosted secrets or settings were changed.
+
+### Supabase
+
+Verified TLS session to PostgreSQL 17.12 with PostGIS 3.3.7 in extensions. The seven protected tables had RLS enabled, owner access, no client grants or policies, and no client-readable direct dependent views. All 14 zero-row queries under anon and authenticated were denied. All seven unauthenticated REST requests with limit=0 returned HTTP 401 requiring an API key. No publishable key or Supabase end-user JWT was available to test keyed REST directly. Read-only SQL checks were scoped to synthetic orders and aggregate counters.
+
+The following sections describe earlier local or pre-merge evidence. The hosted results above take precedence for current status.
+
 ## Baseline at 71a6ec3 and environment
 
 Windows PowerShell, Python 3.11.9 project virtual environment, Docker PostgreSQL 16.4 with PostGIS 3.4.3. HTTP runs used local Uvicorn with two embedded dispatch threads. The target Azure environment uses Python 3.13 and a different database. The local numbers do not establish B1 capacity.
@@ -39,11 +70,11 @@ The following baseline runs used seed 42, capacity two, five restaurants, up to 
 
 All three runs created, paid, marked READY, assigned and delivered every requested order. Peak observed load was two in each run. Each recorded zero unassigned orders, duplicate assignments, capacity violations, API errors and expired offers. SQL checks found no remaining rider loads and no order missing a matching accepted offer or final DELIVERED state. These runs used default dispatch with quotas enabled and route and surge flags disabled. The preliminary 300-order run before the indexed probe and diagnostics also passed in 135.73 seconds. Run-to-run variation prevents attributing differences to any single change.
 
-## Live checks
+## Historical pre-merge live checks
 
 On the existing Azure deployment, GET /health, /docs and /openapi.json returned 200. The documented evaluation paths were present. GET /api/orders/verification/track without credentials returned 401. The approved azure_smoke.py check received PLACED after 0.485 s, observed four idle heartbeat frames, then received CANCELLED 2.469 s after initiating cancellation. This includes the HTTP write and polling interval. No payment, movement or dispatch occurred in Azure. One cancelled order and two test actors remain.
 
-GitHub push runs for main 9f5f43c showed success for Contract tests and the Azure deployment. This is evidence for the existing main revision only. The development branch requires separate CI and deployment approval.
+GitHub push runs for main 9f5f43c showed success for Contract tests and the Azure deployment. This is evidence for the existing main revision only. The subsequent merge is covered above.
 
 ## Security and remaining checks
 
@@ -72,7 +103,7 @@ gh run list --repo CODY-FSAIML/Tomato-delivery-system --branch main --limit 5
 gh run view $env:RUN_ID --repo CODY-FSAIML/Tomato-delivery-system
 ```
 
-Unverified areas include end-to-end hosted Data API HTTP checks, staging rider movement, long-duration connection soak, actual provider calls, physical worker termination, sustained database disconnection, Python 3.13 execution of this branch, 1,000+ riders, and production sizing. No score or free-tier throughput guarantee follows from the tests.
+Remaining checks include keyed REST, long-duration soak, physical worker termination, sustained database disconnection, 1,000+ riders and production sizing. No score or free-tier throughput guarantee follows from the tests.
 
 ## Final deployment review
 
@@ -80,7 +111,7 @@ Reviewed the five baseline commits from a212c53 to 71a6ec3, the subsequent suppo
 
 The default pool allows five connections plus one overflow **per process**, including any standalone worker process. Embedded workers share the API pool. Allow headroom for other services. Hosted pool quotas and peak utilization were not measured. The audit used verify-full with trusted certificates. The application defaults to required encryption for remote hosts and respects verify-full when provided in DATABASE_URL. The audit alone does not certify the runtime configuration.
 
-Google lists gemini-3.1-flash-lite as stable. A mock exercised both tool intents, blocked unauthorized lookup before the provider call, checked outbound keyword redaction and rejected an injected alternate order ID. Running scripts/check_model.py stopped at its missing GEMINI_API_KEY guard. There is no live model result.
+Google lists gemini-3.1-flash-lite as stable. A mock exercised both tool intents, blocked unauthorized lookup before the provider call, checked outbound keyword redaction and rejected an injected alternate order ID. Running scripts/check_model.py stopped at its missing GEMINI_API_KEY guard. The later provider verification supersedes this initial result.
 
 ### Combined bonus run, local only
 
@@ -110,15 +141,12 @@ The final isolated run exited successfully. All 300 orders were created, paid, m
 
 Dispatch p95 exceeded the earlier default run by about 0.61 s. The runs are separate observations without a specified pass threshold. No hosted latency can be inferred. The final local suite passed 20 SQLite tests with one PostGIS skip and 21 PostgreSQL tests in 10.39 s with one AnyIO deprecation warning. The final nearest probe used the GiST index in 0.097 ms. Compile, pip, Compose and OpenAPI import checks passed.
 
-## Hosted validation gates
+## Submission preparation checks
 
-1. Review and approve the PR separately before merging. A merge into main triggers the existing production deployment. No migration is required for the audited configuration.
-2. Confirm the deployed SHA in Actions. Verify App Service settings, including the stable JWT signing secret, Gemini credentials if available, the flags from README, worker enabled and the Supabase pooler URL. Use a trusted CA for runtime hostname verification.
-3. Check health, readiness, Swagger and OpenAPI. Run the small authorized cancellation smoke first. Use isolated staging data for signed payments, order replay, authorization, offer timing, location and delivery. Confirm Gemini tool mode with the synthetic questions.
-4. Obtain explicit load approval and a dedicated deployment or database before running the following command. The service must not share a dispatch pool with unrelated orders or riders.
+The six verification helpers formerly stored inside the local virtual environment were adapted into four Python checks and two read-only SQL files in scripts/. See [verification instructions](VERIFICATION.md). No runtime application code changed. A path and credential-pattern scan of the staged files and available Git history found no tracked virtual environment, private key, JWT or live credential. Matches were sample values and connection templates. The staged files also contained no exact matches for the local database URL or Gemini key. This limited scan cannot rule out every possible secret format.
 
-```powershell
-python scripts/simulate.py --url $env:AZURE_STAGING_URL --orders 300 --riders 100 --spread-seconds 120 --capacity 2 --seed 42
-```
-
-Capture App Service CPU, memory, HTTP errors and request latency over the same window. Capture database sessions, queue depth, rider loads and expired offers before and after. Check assignments and counters against the isolated workload IDs under read-only access. No hosted performance claims can be made from local data.
+- SQLite passed 20 tests with one PostGIS-only skip. The moved Python checks compiled and their help commands ran. The REST and Gemini probes passed mocked checks only during this preparation. No new provider call was made.
+- A disposable PostgreSQL 16.4 / PostGIS 3.4.3 run exercised live_check.py, zone_check.py, db_evidence.sql and pressure.sql. External AI calls were disabled. Four orders were paid and delivered, with zero duplicate assignments, mismatches, expired offers, capacity violations or remaining loads. Four future cleanup jobs and zero due jobs were visible at sampling time.
+- The first local quota probe saw 31 missing-order responses without a 429. The helper now covers a possible server window rollover with at most 61 requests. The repeat returned 429 with Retry-After. The earlier authorization check on the same synthetic account can also consume one quota slot.
+- Local demand and supply counters were zero in this repeat. The two jobs did not demonstrate simultaneous zone scoring. The earlier hosted measurement and separate controlled regression remain the evidence for surge priority.
+- No hosted load was executed. CPU, memory, database connections and hosted latency under load remain unmeasured. See the [approval-gated command and monitoring plan](VERIFICATION.md#hosted-workload-awaiting-separate-approval).
