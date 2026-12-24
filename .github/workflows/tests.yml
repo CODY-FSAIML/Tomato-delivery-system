@@ -7,7 +7,7 @@ jobs:
       postgres:
         image: postgis/postgis:16-3.4
         env:
-          POSTGRES_DB: tomato
+          POSTGRES_DB: tomato_test
           POSTGRES_USER: tomato
           POSTGRES_PASSWORD: tomato
         ports: ['5432:5432']
@@ -20,4 +20,5 @@ jobs:
       - run: python -m pytest -q
       - run: python -m pytest -q
         env:
-          DATABASE_URL: postgresql+psycopg://tomato:tomato@localhost:5432/tomato
+          TOMATO_TEST_PORT: '5432'
+          TOMATO_TEST_PASSWORD: tomato

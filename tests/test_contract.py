@@ -1,8 +1,5 @@
-import os, tempfile, time, json, hashlib, hmac, uuid
+import time, json, hashlib, hmac, uuid
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
-os.environ.setdefault('DATABASE_URL','sqlite:///'+str(Path(tempfile.mkdtemp())/'test.db'))
-os.environ['ENABLE_EVAL']='true'; os.environ['RUN_WORKER']='false'
 from fastapi.testclient import TestClient
 from app.main import app
 from app import dispatch, config
