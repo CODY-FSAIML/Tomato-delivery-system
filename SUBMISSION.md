@@ -2,6 +2,14 @@
 
 Tomato Live is a FastAPI backend for food delivery. A restaurant marks a paid order ready, and a durable PostgreSQL queue offers it to the nearest eligible rider. PostGIS handles proximity searches. Row locks, reservation counters and unique constraints protect rider capacity and prevent duplicate assignment. Customers follow movement and estimated arrival over SSE. Gemini can select a support tool, while the backend supplies the authorized order facts. Optional two-order routing, zone-based dispatch priority and rate limiting are enabled on the hosted service as observed in the small verification run.
 
+## Three-line submission summary
+
+Tomato Live validates signed payments and dispatches ready orders asynchronously to nearby eligible riders.<br>
+PostgreSQL locks and reservations protect capacity while SSE streams rider movement and updated arrival estimates.<br>
+Gemini-assisted order support, route batching, surge priority and rate limits were exercised in small hosted checks.
+
+## Links
+
 - [Source repository](https://github.com/CODY-FSAIML/Tomato-delivery-system)
 - [Deployed backend](https://tomato-live-drh8f8f8e5bbgxdf.austriaeast-01.azurewebsites.net)
 - [Interactive API documentation](https://tomato-live-drh8f8f8e5bbgxdf.austriaeast-01.azurewebsites.net/docs)
