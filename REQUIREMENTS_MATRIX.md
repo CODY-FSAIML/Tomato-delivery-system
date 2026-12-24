@@ -2,6 +2,8 @@
 
 **2026-12-24.** Four synthetic orders completed on Azure. All three bonuses were observed live. See [hosted evidence](TEST_REPORT.md#hosted-verification-on-2026-12-24) for timing, provider attribution and remaining checks. No cloud scale result is claimed.
 
+[Project submission and five-minute demo](SUBMISSION.md) | [Verification scripts and monitoring](VERIFICATION.md)
+
 ## P0 verification
 
 The four contract tests passed with an invalid inherited DATABASE_URL. tests/conftest.py forces temporary SQLite before app import, disables external AI calls and admin seeding, and checks the engine before tests run.
@@ -26,11 +28,11 @@ C = tests/test_contract.py. H = tests/test_hardening.py. Local verification used
 | M5 stream | main.track, scripts/smoke_tracking.py, azure_smoke.py | Local status, ETA, GPS and replay pass. Existing Azure build delivered initial snapshot, four heartbeats and cancellation. | Azure movement passed. Bulk fan-out pending. |
 | M5 ETA | service.snapshot, planning.py | C pickup, H terminal privacy and batch sequence pass. | Hosted ETA changed 13 to 12 to 1 to 0 minutes. Distance estimate. |
 | M6 webhook | main.payment, process_payment, db.PaymentEvent | C signature, amount and replay. H missing, stale, malformed, byte mutation, unknown order and concurrent duplicates pass. | Azure modified body 401, valid 200, replay 409, unpaid acceptance 409. |
-| M7 support | support.py | C assigned reason. H unauthorized, fabricated ID, injection and provider exception fallback pass. | Azure llm_tool_call twice. Direct Gemini 3.5 Flash-Lite passed both intents. Local 2.5 generation failed. Exact Azure model identity unconfirmed. |
+| M7 support | support.py | C assigned reason. H unauthorized, fabricated ID, injection and provider exception fallback pass. | Azure llm_tool_call twice. Direct Gemini 3.5 Flash-Lite passed both intents. Local 2.5 generation failed. Operator confirmed AI_PROVIDER=gemini and AI_MODEL=gemini-3.1-flash-lite. Per-call model ID is not returned. |
 | G1 races | scripts/isolated.py, tests | PostgreSQL suite passed with direct counter and offer checks. | Merge CI passed. Hosted parallel acceptance passed. |
-| G2 simulator | scripts/simulate.py, isolated.py | 20/20, 200/200 and 300/300 delivered with zero invariant failures. | Local only. Direct HTTP mode lacks server-side expiry totals. |
+| G2 simulator | scripts/simulate.py, isolated.py | 20/20, 200/200 and 300/300 delivered with zero invariant failures. | Hosted workload pending separate approval. [Monitoring plan](VERIFICATION.md) includes SQL expiry checks. |
 | A route batching | planning.plan, compatible, service.snapshot | H test_batch, test_combined_nearest_and_expiry and test_reserved_route_survives_pickup_and_ping cover compatible pairs, detour admission, lock-safe expiry and GPS changes. | Azure showed two pickups and two drops for one rider. Advisory stops. |
 | B surge | planning.due_job | H test_surge_priority_and_age passes on both engines. | Azure higher-pressure job received its offer 461 ms earlier. Both zone aggregates executed twice. |
 | C quotas | operations.check, main.py | H test_quota_and_diagnostics verifies 429 and retry header. Enabled during final HTTP benchmarks. | Azure request 31 returned 429 with Retry-After 42. Per-process only. |
 | Engineering | operations.py, db.py, Dockerfile, compose.yaml, .github/workflows | SQL health, readiness, admin metrics, syntax, dependencies and Compose validation. Baseline GitHub Actions succeeded. | Merge deployment and contract workflows passed. B1 profiling pending. |
-| Hosted privacy | migrations/001_backend_private.sql, scripts/audit_grants.py | Local owner migration and anonymous denial passed. | Verified hosted TLS, RLS and role grants. All 14 client-role zero-row reads were denied. Zero client-readable direct dependent views and zero client-executable public security-definer routines. Seven unauthenticated REST checks returned 401. Keyed REST unverified. |
+| Hosted privacy | migrations/001_backend_private.sql, scripts/audit_grants.py | Local owner migration and anonymous denial passed. | Verified hosted TLS, RLS and role grants. All 14 client-role zero-row reads were denied. Zero client-readable direct dependent views and zero client-executable public security-definer routines. Seven unauthenticated REST checks returned 401. Keyed REST with publishable key and Supabase Auth end-user session remains unverified. |

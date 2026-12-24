@@ -21,9 +21,9 @@ Four synthetic evaluation orders were created and delivered across two small sce
 
 ### Gemini evidence
 
-Azure returned **llm_tool_call** for both support questions. The unpaid order returned PLACED and PAYMENT_PENDING without ETA. The assigned order returned READY and AWAITING_PICKUP with a 13-minute ETA. Neither response used deterministic_tool. The deployment's response schema does not expose provider or model identity. The supplied Azure configuration indicates Gemini. Independent attribution of these two calls to a specific model requires sanitized provider telemetry or Azure configuration access.
+Azure returned **llm_tool_call** for both support questions. The unpaid order returned PLACED and PAYMENT_PENDING without ETA. The assigned order returned READY and AWAITING_PICKUP with a 13-minute ETA. Neither response used deterministic_tool. The deployment's response schema does not expose provider or model identity. The operator confirmed the current Azure App Service settings as `AI_PROVIDER=gemini` and `AI_MODEL=gemini-3.1-flash-lite`. This confirmation came from the operator, not an independent Azure management query. The response mode proves tool use but cannot identify the model used by each historical request. No runtime configuration was changed.
 
-A separate direct Google check used the locally authorized key and synthetic data. The configured local gemini-2.5-flash returned metadata but generation failed with HTTP 404 indicating access was unavailable for new users. The fallback was detected. A process-only override to gemini-3.5-flash-lite passed the model check and both actual function calls in scripts/check_model.py. No local or hosted secrets or settings were changed.
+A separate direct Google check used the locally authorized key and synthetic data. The earlier local gemini-2.5-flash returned metadata but generation failed with HTTP 404 indicating access was unavailable for new users. The fallback was detected. A process-only override to gemini-3.5-flash-lite passed the model check and both actual function calls in scripts/check_model.py. No local or hosted secrets or settings were changed.
 
 ### Supabase
 
@@ -141,12 +141,12 @@ The final isolated run exited successfully. All 300 orders were created, paid, m
 
 Dispatch p95 exceeded the earlier default run by about 0.61 s. The runs are separate observations without a specified pass threshold. No hosted latency can be inferred. The final local suite passed 20 SQLite tests with one PostGIS skip and 21 PostgreSQL tests in 10.39 s with one AnyIO deprecation warning. The final nearest probe used the GiST index in 0.097 ms. Compile, pip, Compose and OpenAPI import checks passed.
 
-## Separate hosted load approval required
+## Submission preparation checks
 
-Obtain explicit load approval and a dedicated deployment or database before running the following command. The service must not share a dispatch pool with unrelated orders or riders.
+The six verification helpers formerly stored inside the local virtual environment were adapted into four Python checks and two read-only SQL files in scripts/. See [verification instructions](VERIFICATION.md). No runtime application code changed. A path and credential-pattern scan of the staged files and available Git history found no tracked virtual environment, private key, JWT or live credential. Matches were sample values and connection templates. The staged files also contained no exact matches for the local database URL or Gemini key. This limited scan cannot rule out every possible secret format.
 
-```powershell
-python scripts/simulate.py --url $env:AZURE_STAGING_URL --orders 300 --riders 100 --spread-seconds 120 --capacity 2 --seed 42
-```
-
-Capture App Service CPU, memory, HTTP errors and request latency over the same window. Capture database sessions, queue depth, rider loads and expired offers before and after. Check assignments and counters against the isolated workload IDs under read-only access. No hosted performance claims can be made from local data.
+- SQLite passed 20 tests with one PostGIS-only skip. The moved Python checks compiled and their help commands ran. The REST and Gemini probes passed mocked checks only during this preparation. No new provider call was made.
+- A disposable PostgreSQL 16.4 / PostGIS 3.4.3 run exercised live_check.py, zone_check.py, db_evidence.sql and pressure.sql. External AI calls were disabled. Four orders were paid and delivered, with zero duplicate assignments, mismatches, expired offers, capacity violations or remaining loads. Four future cleanup jobs and zero due jobs were visible at sampling time.
+- The first local quota probe saw 31 missing-order responses without a 429. The helper now covers a possible server window rollover with at most 61 requests. The repeat returned 429 with Retry-After. The earlier authorization check on the same synthetic account can also consume one quota slot.
+- Local demand and supply counters were zero in this repeat. The two jobs did not demonstrate simultaneous zone scoring. The earlier hosted measurement and separate controlled regression remain the evidence for surge priority.
+- No hosted load was executed. CPU, memory, database connections and hosted latency under load remain unmeasured. See the [approval-gated command and monitoring plan](VERIFICATION.md#hosted-workload-awaiting-separate-approval).
