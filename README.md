@@ -4,6 +4,25 @@ API-first food delivery dispatch service. Python/FastAPI, PostgreSQL/PostGIS, du
 
 [Submission and five-minute demo](SUBMISSION.md) | [Verification and monitoring](VERIFICATION.md) | [Live Azure docs](https://tomato-live-drh8f8f8e5bbgxdf.austriaeast-01.azurewebsites.net/docs) | [Architecture](ARCHITECTURE.md) | [Verification matrix](REQUIREMENTS_MATRIX.md) | [Test evidence](TEST_REPORT.md) | [Walkthrough](WALKTHROUGH.md)
 
+## Feature status
+
+| Area | Status and evidence |
+|---|---|
+| M1 Authentication and roles | JWT and ownership checks passed. Azure denied unauthorized access. |
+| M2 Orders | State transitions and idempotent creation tested. Four synthetic Azure orders reached delivery. |
+| M3 Locations | Latest-location UPSERT and 60-second timeout tested. PostGIS index plans checked locally. |
+| M4 Dispatch | Durable jobs and reservation races tested on PostGIS. Azure offered both nearby orders to the closest eligible rider. |
+| M5 Tracking | Azure SSE delivered movement, status and ETA updates. Replay tested locally. |
+| M6 Payments | Azure rejected a modified body, a replay and an unpaid acceptance. |
+| M7 AI support | Both hosted questions used model tool calls. Server code reads the order and classifies delay reasons. |
+| G1 Race tests | PostgreSQL suite covers concurrent workers, acceptance, expiration, cancellation and delivery. |
+| G2 Simulator | Local 200 orders / 100 riders passed. Local 300 orders / 100 riders over 120 seconds passed. Hosted load remains untested. |
+| Bonus A Batching | Azure showed two pickups and two drops on one rider's route. |
+| Bonus B Surge | Azure offered the higher-pressure job first in a two-zone check. |
+| Bonus C Rate limiting | Azure returned 429 with Retry-After. Quotas are per process. |
+
+See the [contract and checklist audit](COMPLIANCE.md) for evidence boundaries and the outstanding five-day commit history requirement.
+
 ## Quick start
 
 ```bash
@@ -28,6 +47,27 @@ ENABLE_EVAL=true RUN_WORKER=true uvicorn app.main:app --port 8000
 ```
 
 SQLite uses one file and an embedded background worker. In a production environment supply a PostgreSQL connection URL with PostGIS enabled. The service initializes the schema on startup; use a database account permitted to create the extension/indexes for bootstrap. For real production, separate schema migrations from runtime credentials. Use a strong JWT secret, TLS, bounded connection pools and a reverse proxy that disables buffering for `/track`.
+
+## Test Logins and Evaluation Actors
+
+Use [Swagger on Azure](https://tomato-live-drh8f8f8e5bbgxdf.austriaeast-01.azurewebsites.net/docs) or a local evaluation instance. Each call creates new identities. There are no shared test passwords or reusable JWTs in this guide.
+
+1. With `ENABLE_EVAL=true`, open `POST /api/eval/actors` in Swagger, select **Try it out** and submit the example below without authentication. With evaluation disabled, a valid request returns 404.
+2. Read `customers[0].token`, `restaurants[0].token` and `riders[0].token` from the private response. Keep the matching IDs. The rider also has a capacity. Tokens expire after 24 hours. Calling the hook again creates different actors who cannot access the previous customer's orders.
+3. In **Authorize**, enter the token alone. For an HTTP client use `Authorization: Bearer <token>`. Switch tokens between roles. The customer creates and tracks the order, the owning restaurant accepts and marks it ready, and the rider checks offers, accepts, picks up and delivers. The payment webhook uses a signature instead of a bearer token.
+4. For password-based testing, send your own disposable email and a unique 8?128 character password to `POST /api/auth/register`, then the same fields to `POST /api/auth/login`. Registration creates customers only. The evaluation hook issues tokens directly without passwords. Admin credentials are private and unnecessary for the evaluator flow.
+
+```json
+{
+  "riders": 2,
+  "restaurants": 1,
+  "customers": 1,
+  "near": {"lat": 21.1904, "lng": 81.2849},
+  "rider_capacity": 2
+}
+```
+
+Do not publish the actor response, bearer headers or Swagger screenshots containing tokens. The judging webhook fixture is public by design. Disable the evaluation hook and replace the fixture before any non-evaluation use.
 
 ## API contract
 
@@ -168,3 +208,17 @@ python -m uvicorn app.main:app --host 0.0.0.0 --port 8000
 The main push workflow deploys to production. Review branch CI, hosted grants and configuration before authorizing a merge. GET /health checks SQL. GET /ready also checks embedded worker thread liveness. GET /api/admin/metrics requires admin JWT and includes database gauges and process-local counters. Request timing measures time to response headers. Separate workers have separate counters. Check due backlog for a stuck worker even when its thread is alive.
 
 The deployed revision may differ from this branch. See TEST_REPORT.md for limitations, live checks and retry commands.
+
+
+## AI Usage Log
+
+| Stage | Assistance and verification |
+|---|---|
+| Requirements and design | ChatGPT helped interpret the competition brief, plan the order lifecycle and dispatch architecture, and prepare explanations for the walkthrough. |
+| Implementation | Codex inspected the existing backend, generated and edited application code, tests, scripts and documentation. Work included authorization, payment checks, PostGIS dispatch, tracking, optional routing and quota logic, and the Gemini adapter. |
+| Debugging | Codex reproduced failures involving zone boundaries, route reservations after movement and simulator error handling. Regression tests and repeated runs checked the fixes. Earlier unsuccessful runs are recorded in TEST_REPORT.md. |
+| Testing | Codex ran automated SQLite and disposable PostGIS tests, local simulations and approved small hosted checks. GitHub Actions ran the contract suite. The hosted 300-order workload was not run. |
+| Deployment guidance and human verification | ChatGPT and Codex assisted with settings, Supabase permissions, deployment checks and monitoring guidance. The project owner supplied the brief, reported manual health, docs and OpenAPI checks, managed Azure credentials, confirmed the provider and model, and reported the PR merge. Automated checks are identified separately from human observations. |
+| Submission | Codex reviewed Git history, scanned for credentials, compared the supplied contract with the deployed routes, and prepared the documentation PR. |
+
+**Runtime AI.** Gemini is the application's optional intent selector. The operator confirmed `gemini-3.1-flash-lite` in Azure. The provider can request only `get_order_context` with a `where` or `late` intent. Backend code authorizes the order, computes `classify_delay` and renders the answer from database facts. The response's `tool_calls` lists both processing steps. Only the first is a provider function. `deterministic_tool` indicates fallback and `llm_tool_call` indicates successful provider selection. The endpoint does not identify the model used by a particular call.
