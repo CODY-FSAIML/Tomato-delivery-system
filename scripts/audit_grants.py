@@ -37,6 +37,29 @@ def audit():
             print('Table, RLS, policies present, client grants, owner membership')
             for row in rows:
                 print(*row)
+            print('Policies by table, command and role')
+            for policy in db.execute('''SELECT tablename,cmd,roles FROM pg_policies
+                    WHERE schemaname='public' AND tablename=ANY(%s)''',(TABLES,)):
+                print(*policy)
+            print('Table, backend effective DML, forced RLS, client-readable dependent views')
+            for table in db.execute('''SELECT c.relname,
+                    (SELECT bool_and(has_table_privilege(current_user,c.oid,op))
+                     FROM unnest(ARRAY['SELECT','INSERT','UPDATE','DELETE']) op),
+                    c.relforcerowsecurity,
+                    (SELECT count(DISTINCT v.oid) FROM pg_depend d
+                     JOIN pg_rewrite w ON w.oid=d.objid AND d.classid='pg_rewrite'::regclass
+                     JOIN pg_class v ON v.oid=w.ev_class
+                     WHERE d.refobjid=c.oid AND d.refclassid='pg_class'::regclass
+                     AND v.relkind IN ('v','m') AND v.relnamespace='public'::regnamespace
+                     AND (has_table_privilege('anon',v.oid,'SELECT') OR
+                          has_table_privilege('authenticated',v.oid,'SELECT')))
+                    FROM pg_class c WHERE relnamespace='public'::regnamespace AND relname=ANY(%s)
+                    ORDER BY c.relname''',(TABLES,)):
+                print(*table)
+            print('Public client-executable security definer routines',db.execute('''
+                    SELECT count(*) FROM pg_proc WHERE pronamespace='public'::regnamespace
+                    AND prosecdef AND (has_function_privilege('anon',oid,'EXECUTE')
+                    OR has_function_privilege('authenticated',oid,'EXECUTE'))''').fetchone()[0])
             return 0 if len(rows)==len(TABLES) and all(rls and not grants for _,rls,_,grants,_ in rows) else 1
     finally:
         Path(pem.name).unlink()
