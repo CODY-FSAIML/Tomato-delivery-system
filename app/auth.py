@@ -17,7 +17,7 @@ def current(credentials:HTTPAuthorizationCredentials|None=Depends(bearer)):
         a=s.get(Actor,claims['sub']); require(a is not None and a.role==claims['role'],401,'UNAUTHORIZED','Unknown actor'); return a
 
 def role(a,*roles): require(a.role in roles,403,'FORBIDDEN','Role not permitted')
-def rider_access(a,rid): require(a.role=='admin' or (a.role=='rider' and a.id==rid),403,'FORBIDDEN','Rider access denied')
+def rider_access(a,rid): require(a.role=='rider' and a.id==rid,403,'FORBIDDEN','Rider access denied')
 def order_access(a,o):
     require(o is not None,404,'NOT_FOUND','Order not found')
     require(a.role=='admin' or (a.role=='customer' and a.id==o.customer_id) or (a.role=='restaurant' and a.id==o.restaurant_id) or (a.role=='rider' and a.id==o.rider_id),403,'FORBIDDEN','Order access denied')

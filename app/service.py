@@ -23,7 +23,7 @@ def emit(s,o):
     s.flush(); s.add(OrderEvent(order_id=o.id,payload=serialize(o)))
 
 def snapshot(s,o):
-    data=serialize(o); loc=s.get(Location,o.rider_id) if o.rider_id else None
+    data=serialize(o); loc=s.get(Location,o.rider_id) if o.rider_id and o.status not in TERMINAL else None
     online=bool(loc and now()-loc.seen_at<config.OFFLINE_SECONDS)
     point={'lat':loc.lat,'lng':loc.lng,'timestamp':loc.seen_at} if loc else None
     eta=None
@@ -36,7 +36,13 @@ def snapshot(s,o):
 
 def create_order(a,body,key):
     role(a,'customer'); require(key and len(key)<=200,400,'IDEMPOTENCY_KEY_REQUIRED','Idempotency-Key (1–200 characters) required')
-    fingerprint=hashlib.sha256(json.dumps(body.model_dump(mode='json'),sort_keys=True,separators=(',',':')).encode()).hexdigest()
+    canonical = body.model_dump(mode='json')
+    if body.total is not None:
+        canonical['total'] = format(body.total, '.2f')
+    for item, encoded in zip(body.items, canonical['items']):
+        if item.price is not None:
+            encoded['price'] = format(item.price, '.2f')
+    fingerprint=hashlib.sha256(json.dumps(canonical,sort_keys=True,separators=(',',':')).encode()).hexdigest()
     # Lock the customer to serialize duplicate creates (unique constraint is the second barrier).
     with tx(True) as s:
         customer=lock(s,Actor,a.id)
@@ -67,7 +73,7 @@ def release_offer(s,offer,why):
 def change_status(a,oid,target):
     with tx(True) as s:
         o=lock(s,Order,oid); order_access(a,o)
-        allowed={'ACCEPTED':('restaurant','admin'),'READY':('restaurant','admin'),'PICKED_UP':('rider','admin'),'DELIVERED':('rider','admin'),'CANCELLED':('customer','restaurant','admin')}
+        allowed={'ACCEPTED':('restaurant',),'READY':('restaurant',),'PICKED_UP':('rider',),'DELIVERED':('rider',),'CANCELLED':('customer','restaurant','admin')}
         require(target in allowed,409,'ILLEGAL_TRANSITION','Cannot transition back to PLACED')
         role(a,*allowed[target])
         if target=='CANCELLED':

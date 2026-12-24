@@ -82,7 +82,7 @@ def main():
             if len(sys.argv)>1:
                 benchmark(db, sys.argv[1:])
             else:
-                run('-m', 'pytest', '-q', '--tb=short')
+                run('-m', 'pytest', '-q', '-s', '--tb=short')
                 db.execute('CREATE ROLE anon; CREATE ROLE authenticated')
                 db.execute(Path('migrations/001_backend_private.sql').read_text())
                 db.execute('SET ROLE anon')

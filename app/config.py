@@ -8,8 +8,8 @@ if DATABASE_URL.startswith('postgres://'):
     DATABASE_URL = DATABASE_URL.replace('postgres://','postgresql+psycopg://',1)
 elif DATABASE_URL.startswith('postgresql://'):
     DATABASE_URL = DATABASE_URL.replace('postgresql://','postgresql+psycopg://',1)
-JWT_SECRET = os.getenv('JWT_SECRET', 'local-development-only-change-this')
-WEBHOOK_SECRET = os.getenv('WEBHOOK_SECRET', 'whsec_aiopen_r2_test')
+JWT_SECRET = os.getenv('JWT_SECRET') or os.urandom(32).hex()
+WEBHOOK_SECRET = os.getenv('WEBHOOK_SECRET') or ('whsec_aiopen_r2_test' if flag('ENABLE_EVAL') else '')
 ENABLE_EVAL = flag('ENABLE_EVAL')
 RUN_WORKER = flag('RUN_WORKER','true')
 RADIUS_KM = float(os.getenv('DISPATCH_RADIUS_KM','8'))

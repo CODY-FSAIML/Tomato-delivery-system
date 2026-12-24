@@ -1,7 +1,7 @@
-import asyncio, hashlib, hmac, json, os, threading, random, logging
+import re, asyncio, hashlib, hmac, json, os, threading, random, logging
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Depends, Header, Request, Response
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException
 from sqlalchemy import select, func
@@ -47,7 +47,15 @@ async def http_error(r,e): return error(e.status_code,'HTTP_ERROR',str(e.detail)
 async def integrity_error(r,e): return error(409,'CONFLICT','Request conflicts with existing data')
 @app.exception_handler(Exception)
 async def unexpected_error(r,e):
-    logging.getLogger(__name__).exception('Unexpected API error'); return error(500,'INTERNAL_ERROR','Unexpected server error')
+    logging.getLogger(__name__).error('Unexpected API error %s', type(e).__name__); return error(500,'INTERNAL_ERROR','Unexpected server error')
+
+@app.get('/', include_in_schema=False)
+def root():
+    return RedirectResponse(url='/docs')
+
+@app.get('/favicon.ico', include_in_schema=False)
+def favicon():
+    return Response(status_code=204)
 
 @app.get('/health')
 def health():
@@ -116,12 +124,22 @@ def get_offers(id:str,a=Depends(current)):
 def post_accept(id:str,offerId:str,a=Depends(current)):
     rider_access(a,id); return accept_offer(id,offerId)
 
-@app.post('/api/payments/webhook',openapi_extra={'requestBody':{'required':True,'content':{'application/json':{'schema':schemas.Payment.model_json_schema()}}}})
+def payment_schema():
+    schema=schemas.Payment.model_json_schema()
+    schema['properties']['data']=schema.pop('$defs')['PaymentData']
+    return schema
+
+@app.post('/api/payments/webhook',openapi_extra={'requestBody':{'required':True,'content':{'application/json':{'schema':payment_schema()}}}})
 async def payment(request:Request,signature:str|None=Header(None,alias='X-Signature')):
-    raw=await request.body()
-    require(len(raw)<=65536,413,'BODY_TOO_LARGE','Webhook body too large')
+    require(config.WEBHOOK_SECRET,503,'UNCONFIGURED','Payments disabled')
+    raw=bytearray()
+    async for chunk in request.stream():
+        require(len(raw)+len(chunk)<=65536,413,'BODY_TOO_LARGE','Webhook body too large')
+        raw.extend(chunk)
     try:
-        parts=dict(x.strip().split('=',1) for x in signature.split(',')); ts=int(parts['t']); sig=parts['v1']
+        match=re.fullmatch(r't=([1-9][0-9]{0,11}), *v1=([a-fA-F0-9]{64})',signature or '')
+        require(match and len(request.headers.getlist('X-Signature'))==1,401,'INVALID_SIGNATURE','Malformed signature')
+        ts=int(match[1]); sig=match[2].lower()
         expected=hmac.new(config.WEBHOOK_SECRET.encode(),str(ts).encode()+b'.'+raw,hashlib.sha256).hexdigest()
         valid=abs(now()-ts)<=300 and hmac.compare_digest(expected,sig)
     except (AttributeError,ValueError,KeyError,TypeError): valid=False
@@ -140,7 +158,7 @@ def process_payment(body):
         s.add(PaymentEvent(id=body.id,order_id=o.id)); o.paid=True; o.updated_at=now(); emit(s,o)
         return {'received':True,'order_id':o.id,'paid':True}
 
-@app.get('/api/orders/{id}/track',responses={200:{'content':{'text/event-stream':{}}}})
+@app.get('/api/orders/{id}/track',response_class=StreamingResponse,responses={200:{'content':{'text/event-stream':{}}}})
 async def track(id:str,request:Request,a=Depends(current),last_event_id:str|None=Header(None,alias='Last-Event-ID')):
     def initial():
         with tx() as s:
@@ -153,7 +171,7 @@ async def track(id:str,request:Request,a=Depends(current),last_event_id:str|None
         except ValueError: raise ApiError(400,'INVALID_CURSOR','Last-Event-ID must be an integer')
     def updates(cursor):
         with tx() as s:
-            o=s.get(Order,id); data=snapshot(s,o)
+            o=s.get(Order,id); order_access(a,o); data=snapshot(s,o)
             events=list(s.scalars(select(OrderEvent).where(OrderEvent.order_id==id,OrderEvent.id>cursor).order_by(OrderEvent.id).limit(100)))
             return data,[(e.id,e.payload) for e in events]
     def frame(data,cursor): return f'id: {cursor}\ndata: {json.dumps(data,separators=(",",":"))}\n\n'
@@ -167,6 +185,7 @@ async def track(id:str,request:Request,a=Depends(current),last_event_id:str|None
                 cursor=event_id
                 # Historical state is retained; location and ETA are current only on snapshots.
                 event={**payload,'event_type':'order_update'}; yield frame(event,cursor); last=now()
+            if len(events)==100: continue
             if data!=previous or events or last_event_id and previous is first:
                 yield frame(data,cursor); previous=data; last=now()
             elif now()-last>15: yield ': heartbeat\n\n'; last=now()
