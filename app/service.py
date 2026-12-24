@@ -33,7 +33,7 @@ def snapshot(s,o):
         if config.BATCH_ROUTES:
             others=planning.companions(s,o.rider_id,o.id)
             if len(others)==1:
-                route=planning.plan(loc,[o,others[0]])
+                route=planning.plan(loc,[o,others[0]],enforce_limits=False)
                 if route:
                     km=route[1][o.id]
                     data['route_stops']=[action for _,action,_ in route[2]]
@@ -111,9 +111,8 @@ def accept_offer(rid,offerid):
         require(offer.expires_at>now(),409,'OFFER_EXPIRED','Offer expired while accepting')
         require(loc and now()-loc.seen_at<config.OFFLINE_SECONDS,409,'RIDER_OFFLINE','Rider is offline')
         require(rider.reserved>0 and rider.active<rider.capacity,409,'CAPACITY','Rider capacity unavailable')
-        if config.BATCH_ROUTES and rider.active+rider.reserved>1:
-            require(planning.compatible(s,rider,loc,o),409,'DETOUR','Route no longer compatible')
-            require(offer.expires_at>now(),409,'OFFER_EXPIRED','Offer expired during planning')
+        # The worker gates route cost at reservation. A later GPS ping or pickup
+        # changes the remaining itinerary but cannot revoke an unexpired offer.
         rider.reserved-=1; rider.active+=1; offer.status='ACCEPTED'; o.rider_id=rid; o.updated_at=now(); emit(s,o)
         result=serialize(o)
     operations.count('assignments')

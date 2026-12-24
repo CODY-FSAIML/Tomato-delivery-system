@@ -5,7 +5,7 @@ from .db import Actor, Job, Location, Offer, Order
 from . import config
 
 
-def plan(loc, orders):
+def plan(loc, orders, *, enforce_limits=True):
     from .service import distance
     stops = []
     direct = {}
@@ -34,7 +34,7 @@ def plan(loc, orders):
                 break
             else:
                 extra = length - direct[oid]
-                if extra > config.MAX_DETOUR_KM or extra*75/config.ETA_SPEED_KMH > config.MAX_DELAY_MIN:
+                if enforce_limits and (extra > config.MAX_DETOUR_KM or extra*75/config.ETA_SPEED_KMH > config.MAX_DELAY_MIN):
                     break
                 arrivals[oid] = length
         else:
@@ -74,7 +74,9 @@ def due_job(s, t):
         rows = s.execute(select(Job.order_id, Job.due_at, Order.pickup_lat, Order.pickup_lng)
                          .join(Order, Order.id==Job.order_id).where(Job.due_at<=t)
                          .order_by(Job.due_at, Job.order_id).limit(16)).all()
-        if len(rows)>1 and t-rows[0].due_at < config.SURGE_WINDOW:
+        # A common score cannot change the order of jobs within one zone.
+        zones = {zone_id(row.pickup_lat,row.pickup_lng) for row in rows}
+        if len(zones)>1 and t-rows[0].due_at < config.SURGE_WINDOW:
             pressure = {}
             for row in rows:
                 zone = zone_id(row.pickup_lat,row.pickup_lng)

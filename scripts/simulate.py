@@ -28,7 +28,14 @@ async def main(args):
                     r.raise_for_status()
                     return r.json()
                 except httpx.HTTPError as exc:
-                    api_errors.append(type(exc).__name__)
+                    code=type(exc).__name__
+                    if isinstance(exc,httpx.HTTPStatusError):
+                        code=str(exc.response.status_code)
+                        try:
+                            code+=' '+exc.response.json()['error']['code']
+                        except (KeyError,TypeError,ValueError):
+                            pass
+                    api_errors.append(code)
                     raise
                 finally:
                     requests.append((time.monotonic()-start)*1000)
@@ -109,7 +116,7 @@ async def main(args):
         result.update(paid=len(paid),ready=len(ready),unassigned=len(set(orders)-assignments.keys()),
                       duplicate_assignments=sum(e.startswith('double') for e in errors),
                       capacity_violations=sum(e.startswith('capacity') for e in errors),
-                      api_errors=len(api_errors),dispatch_ms=percentiles(dispatch_ms),
+                      api_errors=len(api_errors),error_counts=dict(Counter(api_errors)),dispatch_ms=percentiles(dispatch_ms),
                       request_ms=percentiles(requests),sse_ready_ms=percentiles(sse_ms),
                       sse_samples=len(sse_ms),request_count=len(requests),seed=args.seed,
                       delivery_seconds=args.delivery_seconds,spread_seconds=args.spread_seconds,
