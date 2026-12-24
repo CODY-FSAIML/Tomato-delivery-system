@@ -96,7 +96,24 @@ flowchart LR
 - **Nearest rider:** PostGIS nearest-neighbor probe, then indexed `ST_DWithin` plus distance order, with active/reserved capacity, and last-seen freshness. Recheck location and capacity after acquiring a rider lock; skip busy locks to avoid head-of-line blocking. Radius default 8km. Under concurrent contention, a locked closer rider may be skipped. SQLite uses a bounding box plus exact Haversine distance and `BEGIN IMMEDIATE` write serialization.
 - **Location:** UPSERT a single latest location per rider, spatial index and timestamp index. Separate table avoids contention with capacity row. At 100 riders, 5-second pings give 20 writes/s; 10,000 riders give 2,000 writes/s, requiring real benchmarking. No growing location history. Rider silent for 60 seconds is offline by freshness predicate; no cron necessary. Assigned offline riders are reported to support; automatic reassignment after acceptance is not implemented.
 - **Payment:** HMAC constant-time check, +/-300-second timestamp window, event ID primary key, order row lock, exact Decimal amount match. Replays and additional successful payment events for already-paid orders return 409 without changes. Failed signatures return 401. Mock totals supplied by client are accepted when no priced items are provided; a production price catalog and refund workflow are out of scope.
-- **Support:** `get_order_context` authorizes and reads order snapshot; `classify_delay` returns operational reason code. Optional `OPENAI_API_KEY` enables an OpenAI-compatible function-calling model for intent selection, never for inventing order status. With no key, deterministic tool routing produces the same grounded facts. Only the question is passed to the intent model (avoid sensitive free-text); actual order data stays local. No promised-delivery timestamp exists, so support distinguishes observed blockers from unverified lateness.
+- **Support** uses an authorized order snapshot and dispatch facts. The provider receives only allowlisted intent keywords. It can request get_order_context with where or late. The backend supplies every fact, classifies observed blockers and never claims lateness without a promised time. Missing credentials, invalid tool arguments and provider failures use deterministic support.
+
+## Gemini and Azure bonus settings
+
+Set these App Service environment variables when deployment is approved. Configure GEMINI_API_KEY separately as a secret. Never paste a key into source or commit .env.
+
+```dotenv
+AI_PROVIDER=gemini
+AI_MODEL=gemini-3.1-flash-lite
+BATCH_ROUTES=true
+MAX_DETOUR_KM=2
+MAX_DELAY_MIN=8
+SURGE=true
+SURGE_WINDOW=3
+RATE_LIMIT=true
+```
+
+Use rider_capacity=2 in the evaluator actor request to exercise paired routes. The existing deployment has not been changed. The local default keeps batching and surge off. [Google documents the stable model and function calling](https://ai.google.dev/gemini-api/docs/models/gemini-3.1-flash-lite). With an authorized key in the process environment, run `python scripts/check_model.py` to verify model access and both intents with synthetic data. This makes two potentially billable requests after the model availability check.
 
 ## Tests and simulation
 
@@ -134,12 +151,13 @@ Set environment values outside Git. The API reads process variables. Compose rea
 | DISPATCH_RADIUS_KM, OFFER_TTL_SECONDS | Defaults 8 km and 30 s. Offline cutoff is fixed at 60 s in config.py. |
 | DISPATCH_RETRY_SECONDS, WORKER_POLL_SECONDS, ETA_SPEED_KMH | Defaults 2, 0.2 and 20. Use positive values. |
 | ADMIN_EMAIL, ADMIN_PASSWORD | Optional one-time bootstrap for a new admin email. Register creates customers only. Login returns an actor ID and JWT. |
-| OPENAI_API_KEY, AI_MODEL, AI_BASE_URL | Optional intent selection. Defaults to gpt-4.1-mini at the OpenAI v1 endpoint. Legacy SUPPORT_MODEL and OPENAI_BASE_URL are supported. |
+| GEMINI_API_KEY, AI_PROVIDER, AI_MODEL | Prefer Gemini when its key is present. Explicit gemini with no key stays deterministic. |
+| OPENAI_API_KEY, AI_BASE_URL | Legacy provider with AI_PROVIDER=openai and a compatible AI_MODEL. With no explicit provider, OpenAI is selected only when Gemini credentials are absent. |
 | BATCH_ROUTES, MAX_DETOUR_KM, MAX_DELAY_MIN | Optional two-order planning, disabled by default, limits 2 km and 8 min. |
 | SURGE, SURGE_WINDOW | Optional queue priority, disabled by default, 3 s window capped at 10. |
 | RATE_LIMIT | Enabled by default. See architecture for quotas. |
 
-Use a dedicated database with PostGIS installed in public or extensions. The application sets the path to public, extensions and expects both schemas to be trusted. Restrict schema CREATE to trusted owners. The bootstrap role creates tables and the GiST index. Before exposing a hosted project, review and apply migrations/001_backend_private.sql as table owner after initialization. It enables RLS and revokes public, anon and authenticated table access. Verify that the backend role owns the tables or has an appropriate policy. Audit grants with scripts/audit_grants.py and check separately for exposed views and RPCs. See [Supabase SSL instructions](https://supabase.com/docs/guides/platform/ssl-enforcement) for the project CA. No migration runs automatically on the hosted database.
+Use a dedicated database with PostGIS installed in public or extensions. The application sets the path to public, extensions and expects both schemas to be trusted. Restrict schema CREATE to trusted owners. The bootstrap role creates tables and the GiST index. For a new hosted project, review and obtain approval before applying migrations/001_backend_private.sql as table owner after initialization. It enables RLS and revokes public, anon and authenticated table access. Verify that the backend role owns the tables or has an appropriate policy. Audit grants with scripts/audit_grants.py and check separately for exposed views and RPCs. See [Supabase SSL instructions](https://supabase.com/docs/guides/platform/ssl-enforcement) for the project CA. No migration runs automatically on the hosted database.
 
 Azure Linux Python 3.13 uses SCM_DO_BUILD_DURING_DEPLOYMENT=true and the existing startup command.
 

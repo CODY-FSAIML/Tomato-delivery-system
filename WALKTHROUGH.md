@@ -31,3 +31,21 @@
 **How does batching work?** Enumerate legal pickup and drop sequences for two orders. Reject routes exceeding either order's extra distance or delay budget. Choose the shortest remaining route and estimate arrival per drop. The planner is optional and advisory.
 
 **What changes at 50,000 daily orders?** Average demand is about 0.58 orders/s. Size for peak arrival rates and rider count. Monitor pool waits, WAL, spatial index churn, due queue age, hot riders and SSE polling. Add shared stream fan-out, bounded retention and measured worker scaling before claiming production capacity. The benchmark uses one-second simulated journeys.
+
+## Thirteen-step demonstration on an isolated evaluation service
+
+1. Create actors including two riders with capacity two. Create an order and repeat the key to show the same ID.
+2. Show unpaid rejection followed by a valid signed payment and rejected replay.
+3. Have the owning restaurant accept. Set two different rider distances from the restaurant before READY.
+4. Mark READY and show that the request returns without waiting for rider acceptance.
+5. Compare both offer lists and show the nearest eligible rider received the offer.
+6. Accept as the nearest eligible rider and repeat the call to show idempotence.
+7. Open the authorized customer stream and send a rider ping.
+8. Pick up, move toward the drop and compare the location and ETA frames.
+9. Deliver, show zero ETA and verify location disappears.
+10. Ask both support questions. Check mode and compare answers against the order. Only claim Gemini when the configured provider is gemini and mode is llm_tool_call.
+11. With BATCH_ROUTES=true create two compatible orders together, accept both and inspect route_stops. Compare with test_batch for a rejected detour.
+12. With SURGE=true compare two zones and an aged job using test_surge_priority_and_age. A single-zone workload cannot establish cross-zone priority.
+13. With RATE_LIMIT=true show a 429 and Retry-After using test_quota_and_diagnostics. Keep quota tests off shared production actors.
+
+Run `python -m pytest -q -k "batch or surge or quota or combined or reserved_route or gemini"` locally. The Gemini test uses a mock. The real provider check is a separate command in the README.
