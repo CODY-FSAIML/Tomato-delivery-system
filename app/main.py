@@ -1,0 +1,177 @@
+import asyncio, hashlib, hmac, json, os, threading, random, logging
+from contextlib import asynccontextmanager
+from fastapi import FastAPI, Depends, Header, Request, Response
+from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.exceptions import RequestValidationError
+from starlette.exceptions import HTTPException
+from sqlalchemy import select, func
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from pydantic import ValidationError
+from . import config, schemas, dispatch, support
+from .db import Actor, Location, Order, Offer, PaymentEvent, OrderEvent, tx, lock, now, init_db, SQLITE
+from .auth import current, token, role, order_access, rider_access, hash_password, verify_password
+from .service import create_order, change_status, accept_offer, snapshot, emit, serialize
+from .errors import ApiError, require
+
+@asynccontextmanager
+async def lifespan(app):
+    init_db()
+    if os.getenv('ADMIN_EMAIL') and os.getenv('ADMIN_PASSWORD'):
+        with tx(True) as s:
+            email=os.environ['ADMIN_EMAIL'].lower()
+            if not s.scalar(select(Actor).where(Actor.email==email)):
+                s.add(Actor(role='admin',email=email,password_hash=hash_password(os.environ['ADMIN_PASSWORD'])))
+    stop=threading.Event(); workers=[]
+    if config.RUN_WORKER:
+        for _ in range(int(os.getenv('DISPATCH_WORKERS','1'))):
+            worker=threading.Thread(target=dispatch.run,args=(stop,),daemon=True); worker.start(); workers.append(worker)
+    yield
+    stop.set()
+    for worker in workers: worker.join(timeout=5)
+
+app=FastAPI(title='Tomato Live',version='1.0.0',description='Durable asynchronous dispatch, signed payments, and live SSE tracking.',lifespan=lifespan)
+
+def error(status,code,message,details=None):
+    data={'code':code,'message':message}
+    if details is not None: data['details']=details
+    return JSONResponse(status_code=status,content={'error':data})
+@app.exception_handler(ApiError)
+async def api_error(r,e): return error(e.status,e.code,e.message)
+@app.exception_handler(RequestValidationError)
+async def validation_error(r,e): return error(422,'VALIDATION_ERROR','Invalid request',[{'field':'.'.join(map(str,x['loc'])),'message':x['msg']} for x in e.errors()])
+@app.exception_handler(HTTPException)
+async def http_error(r,e): return error(e.status_code,'HTTP_ERROR',str(e.detail))
+@app.exception_handler(IntegrityError)
+async def integrity_error(r,e): return error(409,'CONFLICT','Request conflicts with existing data')
+@app.exception_handler(Exception)
+async def unexpected_error(r,e):
+    logging.getLogger(__name__).exception('Unexpected API error'); return error(500,'INTERNAL_ERROR','Unexpected server error')
+
+@app.get('/health')
+def health():
+    with tx() as s: s.execute(select(1))
+    return {'status':'ok'}
+
+def actor_json(a):
+    d={'id':a.id,'token':token(a)}
+    if a.role=='rider': d['capacity']=a.capacity
+    return d
+
+def add_actor(s,actor_role,capacity=0,point=None,email=None,password=None):
+    a=Actor(role=actor_role,capacity=capacity if actor_role=='rider' else 0,lat=point.lat if point else None,lng=point.lng if point else None,email=email,password_hash=hash_password(password) if password else None)
+    s.add(a); s.flush()
+    if actor_role=='rider' and point: s.add(Location(rider_id=a.id,lat=point.lat,lng=point.lng,seen_at=now()))
+    return a
+
+@app.post('/api/auth/register',status_code=201)
+def register(body:schemas.Credentials):
+    with tx(True) as s: return actor_json(add_actor(s,'customer',email=body.email.lower(),password=body.password))
+@app.post('/api/auth/login')
+def login(body:schemas.Credentials):
+    with tx() as s:
+        a=s.scalar(select(Actor).where(Actor.email==body.email.lower())); require(a and verify_password(body.password,a.password_hash),401,'UNAUTHORIZED','Invalid credentials'); return actor_json(a)
+@app.post('/api/admin/actors',status_code=201)
+def provision(body:schemas.Provision,a=Depends(current)):
+    role(a,'admin')
+    with tx(True) as s: return actor_json(add_actor(s,body.role,body.capacity,body.location,body.email.lower(),body.password))
+
+@app.post('/api/eval/actors')
+def eval_actors(body:schemas.EvalActors):
+    require(config.ENABLE_EVAL,404,'NOT_FOUND','Not found')
+    with tx(True) as s:
+        result={'riders':[],'restaurants':[],'customers':[]}
+        for name,count in [('rider',body.riders),('restaurant',body.restaurants),('customer',body.customers)]:
+            for _ in range(count):
+                p=body.near
+                if name=='rider': p=schemas.Point(lat=max(-90,min(90,p.lat+random.uniform(-.002,.002))),lng=max(-180,min(180,p.lng+random.uniform(-.002,.002))))
+                result[name+'s'].append(actor_json(add_actor(s,name,body.rider_capacity,p)))
+        return result
+
+@app.post('/api/orders',status_code=201)
+def post_order(body:schemas.OrderCreate,response:Response,a=Depends(current),key:str|None=Header(None,alias='Idempotency-Key')):
+    result,created=create_order(a,body,key); response.status_code=201 if created else 200; return result
+@app.post('/api/orders/{id}/status')
+def post_status(id:str,body:schemas.StatusChange,a=Depends(current)): return change_status(a,id,body.status)
+@app.get('/api/orders/{id}')
+def get_order(id:str,a=Depends(current)):
+    with tx() as s:
+        o=s.get(Order,id); order_access(a,o); return snapshot(s,o)
+
+@app.post('/api/riders/{id}/location')
+def location(id:str,body:schemas.Point,a=Depends(current)):
+    rider_access(a,id)
+    with tx(True) as s:
+        rider=s.get(Actor,id); require(rider and rider.role=='rider',404,'NOT_FOUND','Rider not found')
+        t=now(); ins=(sqlite_insert if SQLITE else pg_insert)(Location).values(rider_id=id,lat=body.lat,lng=body.lng,seen_at=t)
+        s.execute(ins.on_conflict_do_update(index_elements=['rider_id'],set_={'lat':ins.excluded.lat,'lng':ins.excluded.lng,'seen_at':ins.excluded.seen_at},where=Location.seen_at<=ins.excluded.seen_at))
+        return {'rider_id':id,'lat':body.lat,'lng':body.lng,'timestamp':t,'online':True}
+@app.get('/api/riders/{id}/offers')
+def get_offers(id:str,a=Depends(current)):
+    rider_access(a,id)
+    with tx() as s:
+        return {'offers':[{'offer_id':o.id,'order_id':o.order_id} for o in s.scalars(select(Offer).where(Offer.rider_id==id,Offer.status=='PENDING',Offer.expires_at>now()).order_by(Offer.created_at))]}
+@app.post('/api/riders/{id}/offers/{offerId}/accept')
+def post_accept(id:str,offerId:str,a=Depends(current)):
+    rider_access(a,id); return accept_offer(id,offerId)
+
+@app.post('/api/payments/webhook',openapi_extra={'requestBody':{'required':True,'content':{'application/json':{'schema':schemas.Payment.model_json_schema()}}}})
+async def payment(request:Request,signature:str|None=Header(None,alias='X-Signature')):
+    raw=await request.body()
+    require(len(raw)<=65536,413,'BODY_TOO_LARGE','Webhook body too large')
+    try:
+        parts=dict(x.strip().split('=',1) for x in signature.split(',')); ts=int(parts['t']); sig=parts['v1']
+        expected=hmac.new(config.WEBHOOK_SECRET.encode(),str(ts).encode()+b'.'+raw,hashlib.sha256).hexdigest()
+        valid=abs(now()-ts)<=300 and hmac.compare_digest(expected,sig)
+    except (AttributeError,ValueError,KeyError,TypeError): valid=False
+    require(valid,401,'INVALID_SIGNATURE','Invalid or expired webhook signature')
+    try: body=schemas.Payment.model_validate_json(raw)
+    except ValidationError: raise ApiError(422,'VALIDATION_ERROR','Invalid payment event')
+    return await asyncio.to_thread(process_payment,body)
+
+def process_payment(body):
+    with tx(True) as s:
+        o=lock(s,Order,body.data.order_id); require(o,404,'NOT_FOUND','Order not found')
+        require(not s.get(PaymentEvent,body.id),409,'PAYMENT_REPLAY','Payment event already processed')
+        require(o.total==body.data.amount,422,'AMOUNT_MISMATCH','Payment amount differs from order total')
+        require(o.status!='CANCELLED',409,'ORDER_CANCELLED','Order is cancelled')
+        require(not o.paid,409,'ALREADY_PAID','Order already paid')
+        s.add(PaymentEvent(id=body.id,order_id=o.id)); o.paid=True; o.updated_at=now(); emit(s,o)
+        return {'received':True,'order_id':o.id,'paid':True}
+
+@app.get('/api/orders/{id}/track',responses={200:{'content':{'text/event-stream':{}}}})
+async def track(id:str,request:Request,a=Depends(current),last_event_id:str|None=Header(None,alias='Last-Event-ID')):
+    def initial():
+        with tx() as s:
+            cursor=s.scalar(select(func.max(OrderEvent.id)).where(OrderEvent.order_id==id)) or 0
+            o=s.get(Order,id); order_access(a,o)
+            return snapshot(s,o),cursor
+    first,cursor=await asyncio.to_thread(initial)
+    if last_event_id:
+        try: cursor=max(0,min(cursor,int(last_event_id)))
+        except ValueError: raise ApiError(400,'INVALID_CURSOR','Last-Event-ID must be an integer')
+    def updates(cursor):
+        with tx() as s:
+            o=s.get(Order,id); data=snapshot(s,o)
+            events=list(s.scalars(select(OrderEvent).where(OrderEvent.order_id==id,OrderEvent.id>cursor).order_by(OrderEvent.id).limit(100)))
+            return data,[(e.id,e.payload) for e in events]
+    def frame(data,cursor): return f'id: {cursor}\ndata: {json.dumps(data,separators=(",",":"))}\n\n'
+    async def stream():
+        nonlocal cursor
+        previous=first; last=now()
+        if not last_event_id: yield frame(first,cursor)
+        while not await request.is_disconnected():
+            data,events=await asyncio.to_thread(updates,cursor)
+            for event_id,payload in events:
+                cursor=event_id
+                # Historical state is retained; location and ETA are current only on snapshots.
+                event={**payload,'event_type':'order_update'}; yield frame(event,cursor); last=now()
+            if data!=previous or events or last_event_id and previous is first:
+                yield frame(data,cursor); previous=data; last=now()
+            elif now()-last>15: yield ': heartbeat\n\n'; last=now()
+            await asyncio.sleep(1)
+    return StreamingResponse(stream(),media_type='text/event-stream',headers={'Cache-Control':'no-cache, no-transform','X-Accel-Buffering':'no'})
+
+@app.post('/api/support/ask')
+def support_ask(body:schemas.SupportAsk,a=Depends(current)): return support.ask(a,body.order_id,body.question)

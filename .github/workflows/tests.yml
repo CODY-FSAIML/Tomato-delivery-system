@@ -1,0 +1,23 @@
+name: Contract tests
+on: [push, pull_request]
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgis/postgis:16-3.4
+        env:
+          POSTGRES_DB: tomato
+          POSTGRES_USER: tomato
+          POSTGRES_PASSWORD: tomato
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.13'}
+      - run: pip install -r requirements-dev.txt
+      - run: python -m pytest -q
+      - run: python -m pytest -q
+        env:
+          DATABASE_URL: postgresql+psycopg://tomato:tomato@localhost:5432/tomato

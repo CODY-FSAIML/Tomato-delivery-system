@@ -1,0 +1,37 @@
+services:
+  db:
+    image: postgis/postgis:16-3.4
+    environment:
+      POSTGRES_DB: tomato
+      POSTGRES_USER: tomato
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-tomato_local}
+    volumes: [tomato_db:/var/lib/postgresql/data]
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U tomato -d tomato']
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  api:
+    build: .
+    environment: &backend_env
+      DATABASE_URL: postgresql+psycopg://tomato:${POSTGRES_PASSWORD:-tomato_local}@db:5432/tomato
+      JWT_SECRET: ${JWT_SECRET:-local-development-only-change-this-long}
+      WEBHOOK_SECRET: ${WEBHOOK_SECRET:-whsec_aiopen_r2_test}
+      ENABLE_EVAL: ${ENABLE_EVAL:-true}
+      RUN_WORKER: 'false'
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+    ports: ['8000:8000']
+    depends_on:
+      db: {condition: service_healthy}
+    restart: unless-stopped
+  worker:
+    build: .
+    environment: *backend_env
+    command: [python, -m, app.dispatch]
+    depends_on:
+      db: {condition: service_healthy}
+    restart: unless-stopped
+volumes:
+  tomato_db:
