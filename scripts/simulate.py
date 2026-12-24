@@ -17,7 +17,7 @@ async def main(args):
     api_errors=[]
     started=time.monotonic()
     limit=asyncio.Semaphore(args.concurrency)
-    async with httpx.AsyncClient(base_url=args.url,timeout=30,limits=httpx.Limits(max_connections=100,max_keepalive_connections=60)) as c:
+    async with httpx.AsyncClient(base_url=args.url,timeout=30,limits=httpx.Limits(max_connections=100,max_keepalive_connections=60,keepalive_expiry=2)) as c:
         async def req(method,path,actor=None,**kwargs):
             headers=kwargs.pop('headers',{}).copy()
             if actor: headers['Authorization']='Bearer '+actor['token']
@@ -104,7 +104,7 @@ async def main(args):
                 except Exception as e: errors.append(f'order {i}: {e}')
         await asyncio.gather(*(make(i) for i in range(args.orders)))
         deadline=time.monotonic()+args.drain_seconds
-        while len(delivered)<args.orders and time.monotonic()<deadline and not errors: await asyncio.sleep(.5)
+        while not ready.issubset(delivered) and time.monotonic()<deadline: await asyncio.sleep(.5)
         stop.set(); await asyncio.gather(*workers)
         for outcome in await asyncio.gather(*watches,return_exceptions=True):
             if isinstance(outcome,BaseException): errors.append('SSE '+type(outcome).__name__)

@@ -42,6 +42,7 @@ def audit():
                     WHERE schemaname='public' AND tablename=ANY(%s)''',(TABLES,)):
                 print(*policy)
             print('Table, backend effective DML, forced RLS, client-readable dependent views')
+            backend_ok=True
             for table in db.execute('''SELECT c.relname,
                     (SELECT bool_and(has_table_privilege(current_user,c.oid,op))
                      FROM unnest(ARRAY['SELECT','INSERT','UPDATE','DELETE']) op),
@@ -56,11 +57,29 @@ def audit():
                     FROM pg_class c WHERE relnamespace='public'::regnamespace AND relname=ANY(%s)
                     ORDER BY c.relname''',(TABLES,)):
                 print(*table)
-            print('Public client-executable security definer routines',db.execute('''
+                backend_ok &= table[1] and not table[2] and table[3]==0
+            routines=db.execute('''
                     SELECT count(*) FROM pg_proc WHERE pronamespace='public'::regnamespace
                     AND prosecdef AND (has_function_privilege('anon',oid,'EXECUTE')
-                    OR has_function_privilege('authenticated',oid,'EXECUTE'))''').fetchone()[0])
-            return 0 if len(rows)==len(TABLES) and all(rls and not grants for _,rls,_,grants,_ in rows) else 1
+                    OR has_function_privilege('authenticated',oid,'EXECUTE'))''').fetchone()[0]
+            print('Public client-executable security definer routines',routines)
+            # Exercise the same PostgreSQL roles as the Data API without returning rows.
+            from psycopg import sql
+            denied=0
+            for role in ('anon','authenticated'):
+                db.execute(sql.SQL('SET LOCAL ROLE {}').format(sql.Identifier(role)))
+                for name in TABLES:
+                    try:
+                        with db.transaction():
+                            db.execute(sql.SQL('SELECT * FROM public.{} LIMIT 0').format(sql.Identifier(name)))
+                    except psycopg.errors.InsufficientPrivilege:
+                        denied+=1
+                db.execute('RESET ROLE')
+            print('Denied zero-row client reads',denied,'of',2*len(TABLES))
+            secure = (backend_ok and not routines and denied==2*len(TABLES)
+                      and len(rows)==len(TABLES)
+                      and all(rls and not grants and owner for _,rls,_,grants,owner in rows))
+            return 0 if secure else 1
     finally:
         Path(pem.name).unlink()
 
