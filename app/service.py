@@ -5,7 +5,7 @@ from sqlalchemy.exc import IntegrityError
 from .db import Actor, Location, Order, Offer, Job, OrderEvent, tx, lock, now
 from .auth import order_access, role
 from .errors import require, ApiError
-from . import config
+from . import config, planning, operations
 
 TERMINAL={'DELIVERED','CANCELLED'}
 NEXT={'PLACED':'ACCEPTED','ACCEPTED':'READY','READY':'PICKED_UP','PICKED_UP':'DELIVERED'}
@@ -23,20 +23,33 @@ def emit(s,o):
     s.flush(); s.add(OrderEvent(order_id=o.id,payload=serialize(o)))
 
 def snapshot(s,o):
-    data=serialize(o); loc=s.get(Location,o.rider_id) if o.rider_id else None
+    data=serialize(o); loc=s.get(Location,o.rider_id) if o.rider_id and o.status not in TERMINAL else None
     online=bool(loc and now()-loc.seen_at<config.OFFLINE_SECONDS)
     point={'lat':loc.lat,'lng':loc.lng,'timestamp':loc.seen_at} if loc else None
     eta=None
     if o.status=='DELIVERED': eta=0
     elif online and o.status not in TERMINAL:
         km=distance(loc.lat,loc.lng,o.delivery_lat,o.delivery_lng) if o.status=='PICKED_UP' else distance(loc.lat,loc.lng,o.pickup_lat,o.pickup_lng)+distance(o.pickup_lat,o.pickup_lng,o.delivery_lat,o.delivery_lng)
+        if config.BATCH_ROUTES:
+            others=planning.companions(s,o.rider_id,o.id)
+            if len(others)==1:
+                route=planning.plan(loc,[o,others[0]],enforce_limits=False)
+                if route:
+                    km=route[1][o.id]
+                    data['route_stops']=[action for _,action,_ in route[2]]
         eta=max(0,round(km*1.25/config.ETA_SPEED_KMH*60))
     data.update({'location':point,'rider_location':point,'rider_online':online,'eta_minutes':eta,'eta_seconds':eta*60 if eta is not None else None,'eta':eta,'eta_method':'distance_estimate' if eta is not None else None})
     return data
 
 def create_order(a,body,key):
     role(a,'customer'); require(key and len(key)<=200,400,'IDEMPOTENCY_KEY_REQUIRED','Idempotency-Key (1–200 characters) required')
-    fingerprint=hashlib.sha256(json.dumps(body.model_dump(mode='json'),sort_keys=True,separators=(',',':')).encode()).hexdigest()
+    canonical = body.model_dump(mode='json')
+    if body.total is not None:
+        canonical['total'] = format(body.total, '.2f')
+    for item, encoded in zip(body.items, canonical['items']):
+        if item.price is not None:
+            encoded['price'] = format(item.price, '.2f')
+    fingerprint=hashlib.sha256(json.dumps(canonical,sort_keys=True,separators=(',',':')).encode()).hexdigest()
     # Lock the customer to serialize duplicate creates (unique constraint is the second barrier).
     with tx(True) as s:
         customer=lock(s,Actor,a.id)
@@ -67,7 +80,7 @@ def release_offer(s,offer,why):
 def change_status(a,oid,target):
     with tx(True) as s:
         o=lock(s,Order,oid); order_access(a,o)
-        allowed={'ACCEPTED':('restaurant','admin'),'READY':('restaurant','admin'),'PICKED_UP':('rider','admin'),'DELIVERED':('rider','admin'),'CANCELLED':('customer','restaurant','admin')}
+        allowed={'ACCEPTED':('restaurant',),'READY':('restaurant',),'PICKED_UP':('rider',),'DELIVERED':('rider',),'CANCELLED':('customer','restaurant','admin')}
         require(target in allowed,409,'ILLEGAL_TRANSITION','Cannot transition back to PLACED')
         role(a,*allowed[target])
         if target=='CANCELLED':
@@ -98,5 +111,10 @@ def accept_offer(rid,offerid):
         require(offer.expires_at>now(),409,'OFFER_EXPIRED','Offer expired while accepting')
         require(loc and now()-loc.seen_at<config.OFFLINE_SECONDS,409,'RIDER_OFFLINE','Rider is offline')
         require(rider.reserved>0 and rider.active<rider.capacity,409,'CAPACITY','Rider capacity unavailable')
+        # The worker gates route cost at reservation. A later GPS ping or pickup
+        # changes the remaining itinerary but cannot revoke an unexpired offer.
         rider.reserved-=1; rider.active+=1; offer.status='ACCEPTED'; o.rider_id=rid; o.updated_at=now(); emit(s,o)
-        return serialize(o)
+        result=serialize(o)
+    operations.count('assignments')
+    operations.count('assignment_ms_total',round(1000*(result['updated_at']-result['ready_at']),2))
+    return result

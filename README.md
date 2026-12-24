@@ -2,10 +2,13 @@
 
 API-first food delivery dispatch service. Python/FastAPI, PostgreSQL/PostGIS, durable SQL queue, JWT and Server-Sent Events. SQLite is a local development fallback, not the production database.
 
+[Live Azure docs](https://tomato-live-drh8f8f8e5bbgxdf.austriaeast-01.azurewebsites.net/docs) | [Architecture](ARCHITECTURE.md) | [Verification matrix](REQUIREMENTS_MATRIX.md) | [Test evidence](TEST_REPORT.md) | [Walkthrough](WALKTHROUGH.md)
+
 ## Quick start
 
 ```bash
-cp .env.example .env
+cp -n .env.example .env
+# Check that DATABASE_URL is unset for local Compose. An override connects BOTH services to that database.
 # Replace JWT_SECRET and POSTGRES_PASSWORD with strong secrets.
 # Keep ENABLE_EVAL=true and WEBHOOK_SECRET=whsec_aiopen_r2_test for judging.
 docker compose up --build -d
@@ -35,9 +38,9 @@ SQLite uses one file and an embedded background worker. In a production environm
 | POST | `/api/eval/actors` | Exact evaluation hook; `ENABLE_EVAL=true` |
 | POST | `/api/orders` | Customer; required `Idempotency-Key` |
 | POST | `/api/orders/:id/status` | Owner restaurant/rider/customer/admin depending on transition |
-| POST | `/api/riders/:id/location` | Rider self/admin; `{ "lat":21.2,"lng":81.3 }` |
-| GET | `/api/riders/:id/offers` | Rider self/admin; active offers only |
-| POST | `/api/riders/:id/offers/:offerId/accept` | Rider self/admin; no body needed |
+| POST | `/api/riders/:id/location` | Rider self; `{ "lat":21.2,"lng":81.3 }` |
+| GET | `/api/riders/:id/offers` | Rider self; active offers only |
+| POST | `/api/riders/:id/offers/:offerId/accept` | Rider self; no body needed |
 | GET | `/api/orders/:id` | Customer, restaurant, assigned rider, admin; includes total/status/ETA |
 | GET | `/api/orders/:id/track` | Same authorization; SSE with JSON frames |
 | POST | `/api/payments/webhook` | Raw-body HMAC verification, no JWT |
@@ -88,12 +91,29 @@ flowchart LR
 ```
 
 - **Order state:** PLACED -> ACCEPTED -> READY -> PICKED_UP -> DELIVERED. Restaurant accepts only after paid. Customer may cancel PLACED/ACCEPTED; restaurant/admin may also cancel READY; no cancellation after pickup. Cancellation releases capacity. Refund processing is not implemented. Assignment is represented by `rider_id` rather than an extra order state.
-- **Durable queue:** READY and enqueue occur in one transaction. Worker selects due jobs with `FOR UPDATE SKIP LOCKED`. Worker death rolls back the transaction; committed offers and future deadlines remain persisted. Poll every 200 ms when idle. Retry every 2s when no candidate is available.
+- **Durable queue:** READY and enqueue occur in one transaction. Worker selects due jobs with `FOR UPDATE SKIP LOCKED`. Worker death rolls back the transaction; committed offers and future deadlines remain persisted. Poll every 200 ms when idle. Retry after 2 to 8 seconds when no candidate is available.
 - **Concurrency:** A job locks its order; offer acceptance locks that same order and its rider. Every capacity mutation locks the rider. `active + reserved <= capacity` database CHECK; partial unique indexes allow at most one pending and one accepted offer per order. Offer expiry and cancellation release reservations once. Duplicate accept of the already accepted offer is idempotent. Late accept rechecks the deadline after acquiring the rider lock and returns 409; it cannot steal a subsequent assignment. Expired offer is advanced by the worker. Workers prefer untried riders; retries of previously tried riders have a cooldown.
-- **Nearest rider:** PostGIS indexed `ST_DWithin` plus distance order, with active/reserved capacity, and last-seen freshness. Recheck location and capacity after acquiring a rider lock; skip busy locks to avoid head-of-line blocking. Radius default 8km. Under concurrent contention, a locked closer rider may be skipped. SQLite uses a bounding box plus exact Haversine distance and `BEGIN IMMEDIATE` write serialization.
+- **Nearest rider:** PostGIS nearest-neighbor probe, then indexed `ST_DWithin` plus distance order, with active/reserved capacity, and last-seen freshness. Recheck location and capacity after acquiring a rider lock; skip busy locks to avoid head-of-line blocking. Radius default 8km. Under concurrent contention, a locked closer rider may be skipped. SQLite uses a bounding box plus exact Haversine distance and `BEGIN IMMEDIATE` write serialization.
 - **Location:** UPSERT a single latest location per rider, spatial index and timestamp index. Separate table avoids contention with capacity row. At 100 riders, 5-second pings give 20 writes/s; 10,000 riders give 2,000 writes/s, requiring real benchmarking. No growing location history. Rider silent for 60 seconds is offline by freshness predicate; no cron necessary. Assigned offline riders are reported to support; automatic reassignment after acceptance is not implemented.
 - **Payment:** HMAC constant-time check, +/-300-second timestamp window, event ID primary key, order row lock, exact Decimal amount match. Replays and additional successful payment events for already-paid orders return 409 without changes. Failed signatures return 401. Mock totals supplied by client are accepted when no priced items are provided; a production price catalog and refund workflow are out of scope.
-- **Support:** `get_order_context` authorizes and reads order snapshot; `classify_delay` returns operational reason code. Optional `OPENAI_API_KEY` enables an OpenAI-compatible function-calling model for intent selection, never for inventing order status. With no key, deterministic tool routing produces the same grounded facts. Only the question is passed to the intent model (avoid sensitive free-text); actual order data stays local. No promised-delivery timestamp exists, so support distinguishes observed blockers from unverified lateness.
+- **Support** uses an authorized order snapshot and dispatch facts. The provider receives only allowlisted intent keywords. It can request get_order_context with where or late. The backend supplies every fact, classifies observed blockers and never claims lateness without a promised time. Missing credentials, invalid tool arguments and provider failures use deterministic support.
+
+## Gemini and Azure bonus settings
+
+Set these App Service environment variables when deployment is approved. Configure GEMINI_API_KEY separately as a secret. Never paste a key into source or commit .env.
+
+```dotenv
+AI_PROVIDER=gemini
+AI_MODEL=gemini-3.1-flash-lite
+BATCH_ROUTES=true
+MAX_DETOUR_KM=2
+MAX_DELAY_MIN=8
+SURGE=true
+SURGE_WINDOW=3
+RATE_LIMIT=true
+```
+
+Use rider_capacity=2 in the evaluator actor request to exercise paired routes. The existing deployment has not been changed. The local default keeps batching and surge off. [Google documents the stable model and function calling](https://ai.google.dev/gemini-api/docs/models/gemini-3.1-flash-lite). With an authorized key in the process environment, run `python scripts/check_model.py` to verify model access and both intents with synthetic data. This makes two potentially billable requests after the model availability check.
 
 ## Tests and simulation
 
@@ -105,28 +125,46 @@ python scripts/simulate.py --orders 300 --riders 100 --spread-seconds 120
 python scripts/smoke_tracking.py
 ```
 
-The default suite runs SQLite; set `DATABASE_URL` to an empty PostgreSQL/PostGIS database to run against the actual row-locking implementation. CI is configured for both. The simulator uses compressed deliveries (one second by default), polls/accepts offers, updates locations, delivers orders, checks observed duplicate assignment and capacity, then verifies final states. It is not an estimate of real-world delivery time. Use a fresh DB to avoid old evaluation actors competing for offers.
-
-### Verified locally
-
-- 4 integration tests passed on SQLite (race/capacity, payment, idempotency, timeout, roles, cancellation, support).
-- 20 orders / 10 riders: all delivered, max load 2, zero simulator errors, 3.89 seconds.
-- 200 orders / 100 riders: all delivered, max load 2, zero simulator errors, 29.83 seconds.
-- Live SSE smoke: received durable status history, updated coordinates, and non-null ETA.
-- Production PostgreSQL/PostGIS, public deployment and external LLM calls were not executed in the local environment. CI is configured but not yet run. Actual evaluator workload and network performance remain unverified.
-
-## Deployment and submission
-
-Deploy the Dockerfile as a public web service, with a PostGIS database and `RUN_WORKER=true` for a single service, or run separate worker service `python -m app.dispatch` with API `RUN_WORKER=false`. Supply `DATABASE_URL`, strong `JWT_SECRET`, `ENABLE_EVAL=true`, `WEBHOOK_SECRET=whsec_aiopen_r2_test`. Do not use the evaluation secret on a real payments deployment. Disable eval after judging. Optional `ADMIN_EMAIL` and `ADMIN_PASSWORD` bootstrap an admin; optional `OPENAI_API_KEY` enables model calls. Do not commit `.env`.
-
-Create the public GitHub repository after the brief unlocks, e.g. with GitHub CLI:
+The simulator and tracking commands above require an empty, dedicated evaluation instance. For reproducible local runs, activate the virtual environment and use Docker Desktop with the following commands. Each creates and stops a disposable PostgreSQL database bound to loopback. The test suite ignores DATABASE_URL. CI supplies TOMATO_TEST_PORT and TOMATO_TEST_PASSWORD for a dedicated local database named tomato_test. Never point this port at a forwarded database. Integration tests clear their tables.
 
 ```bash
-git init -b main
-git add .
-git commit -m "Implement Tomato Live dispatch backend"
-gh auth login
-gh repo create tomato-live --public --source=. --remote=origin --push
+python scripts/isolated.py
+python scripts/isolated.py sse
+python scripts/isolated.py 20 10 0
+python scripts/isolated.py 200 100 0
+python scripts/isolated.py 300 100 120 --seed 42 --capacity 2 --concurrency 24 --delivery-seconds 1
 ```
 
-The project includes GitHub Actions, Docker Compose, and a portable single-service Dockerfile. The supplied source is not itself a public repository or a live deployment. No bonus route optimizer, surge assignment or rate limiter is claimed; capacity-2 is enforced but does not optimize a multi-stop route. At higher SSE fan-out replace per-subscriber polling with shared fan-out/pub-sub, benchmark PostGIS and pool sizes, and introduce event retention/migrations/metrics before real production traffic.
+The simulator checks observed rider loads and verifies final order states. The disposable runner also verifies SQL assignments, expired offers and remaining loads. Direct HTTP-only runs return null for expired offers because the public API hides expired offers. Delivery time is compressed. The seed controls client randomness, while scheduling, IDs and server-side actor jitter vary.
+
+## Configuration and deployment
+
+Set environment values outside Git. The API reads process variables. Compose reads .env for interpolation and Azure uses App Service settings. Do not use a cloud DATABASE_URL for local tests. For the isolated runner ignore any existing .env and use its generated database.
+
+| Setting | Use |
+|---|---|
+| DATABASE_URL | Supabase session pooler on 5432 with a URL-encoded password. Remote PostgreSQL requires SSL. Prefer sslmode=verify-full with a trusted sslrootcert path. |
+| JWT_SECRET | Stable high-entropy signing key shared by all API processes. Missing value gives an ephemeral per-process key. |
+| ENABLE_EVAL, WEBHOOK_SECRET | For judging set true and whsec_aiopen_r2_test. Disable eval afterward and configure a private provider secret. The public judging secret offers no real payment protection. |
+| RUN_WORKER, DISPATCH_WORKERS | Azure true with one thread by default. Compose separates the worker. Use 1 to 4 threads. |
+| DB_POOL_SIZE | Default 5 plus 1 overflow per process. Count worker processes too. |
+| DISPATCH_RADIUS_KM, OFFER_TTL_SECONDS | Defaults 8 km and 30 s. Offline cutoff is fixed at 60 s in config.py. |
+| DISPATCH_RETRY_SECONDS, WORKER_POLL_SECONDS, ETA_SPEED_KMH | Defaults 2, 0.2 and 20. Use positive values. |
+| ADMIN_EMAIL, ADMIN_PASSWORD | Optional one-time bootstrap for a new admin email. Register creates customers only. Login returns an actor ID and JWT. |
+| GEMINI_API_KEY, AI_PROVIDER, AI_MODEL | Prefer Gemini when its key is present. Explicit gemini with no key stays deterministic. |
+| OPENAI_API_KEY, AI_BASE_URL | Legacy provider with AI_PROVIDER=openai and a compatible AI_MODEL. With no explicit provider, OpenAI is selected only when Gemini credentials are absent. |
+| BATCH_ROUTES, MAX_DETOUR_KM, MAX_DELAY_MIN | Optional two-order planning, disabled by default, limits 2 km and 8 min. |
+| SURGE, SURGE_WINDOW | Optional queue priority, disabled by default, 3 s window capped at 10. |
+| RATE_LIMIT | Enabled by default. See architecture for quotas. |
+
+Use a dedicated database with PostGIS installed in public or extensions. The application sets the path to public, extensions and expects both schemas to be trusted. Restrict schema CREATE to trusted owners. The bootstrap role creates tables and the GiST index. For a new hosted project, review and obtain approval before applying migrations/001_backend_private.sql as table owner after initialization. It enables RLS and revokes public, anon and authenticated table access. Verify that the backend role owns the tables or has an appropriate policy. Audit grants with scripts/audit_grants.py and check separately for exposed views and RPCs. See [Supabase SSL instructions](https://supabase.com/docs/guides/platform/ssl-enforcement) for the project CA. No migration runs automatically on the hosted database.
+
+Azure Linux Python 3.13 uses SCM_DO_BUILD_DURING_DEPLOYMENT=true and the existing startup command.
+
+```bash
+python -m uvicorn app.main:app --host 0.0.0.0 --port 8000
+```
+
+The main push workflow deploys to production. Review branch CI, hosted grants and configuration before authorizing a merge. GET /health checks SQL. GET /ready also checks embedded worker thread liveness. GET /api/admin/metrics requires admin JWT and includes database gauges and process-local counters. Request timing measures time to response headers. Separate workers have separate counters. Check due backlog for a stuck worker even when its thread is alive.
+
+The deployed revision may differ from this branch. See TEST_REPORT.md for limitations, live checks and retry commands.

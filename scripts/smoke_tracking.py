@@ -31,6 +31,16 @@ async def main(url):
                 data=json.loads(line[6:]); statuses.add(data['status'])
                 if data['status']=='PICKED_UP' and data.get('location',{} ) and data['location']['lat']==21.21:
                     assert data['eta_minutes'] is not None; break
-        await task; assert {'PLACED','ACCEPTED','READY','PICKED_UP'}<=statuses; print('SSE smoke passed: status history, updated rider coordinates and ETA.')
+        await task
+        async with c.stream('GET', f'/api/orders/{oid}/track',headers={'Authorization':'Bearer '+customer['token'],'Last-Event-ID':'0'}) as replay:
+            replay.raise_for_status()
+            async for line in replay.aiter_lines():
+                if line.startswith('data: '):
+                    assert json.loads(line[6:])['status']=='PLACED'
+                    break
+            else:
+                raise AssertionError('Replay missing')
+        await post(f'/api/orders/{oid}/status',{'status':'DELIVERED'},rider)
+        assert {'PLACED','ACCEPTED','READY','PICKED_UP'}<=statuses; print('SSE smoke passed: status history, updated rider coordinates and ETA.')
 if __name__=='__main__':
     p=argparse.ArgumentParser(); p.add_argument('--url',default='http://localhost:8000'); asyncio.run(main(p.parse_args().url))

@@ -14,12 +14,19 @@ services:
   api:
     build: .
     environment: &backend_env
-      DATABASE_URL: postgresql+psycopg://tomato:${POSTGRES_PASSWORD:-tomato_local}@db:5432/tomato
-      JWT_SECRET: ${JWT_SECRET:-local-development-only-change-this-long}
-      WEBHOOK_SECRET: ${WEBHOOK_SECRET:-whsec_aiopen_r2_test}
+      DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://tomato:${POSTGRES_PASSWORD:-tomato_local}@db:5432/tomato}
+      JWT_SECRET: ${JWT_SECRET:-}
+      WEBHOOK_SECRET: ${WEBHOOK_SECRET:-}
       ENABLE_EVAL: ${ENABLE_EVAL:-true}
       RUN_WORKER: 'false'
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      AI_PROVIDER: ${AI_PROVIDER:-}
+      AI_MODEL: ${AI_MODEL:-}
+      AI_BASE_URL: ${AI_BASE_URL:-}
+      BATCH_ROUTES: ${BATCH_ROUTES:-false}
+      SURGE: ${SURGE:-false}
+      RATE_LIMIT: ${RATE_LIMIT:-true}
       ADMIN_EMAIL: ${ADMIN_EMAIL:-}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
     ports: ['8000:8000']
