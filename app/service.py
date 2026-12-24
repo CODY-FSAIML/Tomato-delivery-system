@@ -5,7 +5,7 @@ from sqlalchemy.exc import IntegrityError
 from .db import Actor, Location, Order, Offer, Job, OrderEvent, tx, lock, now
 from .auth import order_access, role
 from .errors import require, ApiError
-from . import config
+from . import config, planning, operations
 
 TERMINAL={'DELIVERED','CANCELLED'}
 NEXT={'PLACED':'ACCEPTED','ACCEPTED':'READY','READY':'PICKED_UP','PICKED_UP':'DELIVERED'}
@@ -30,6 +30,13 @@ def snapshot(s,o):
     if o.status=='DELIVERED': eta=0
     elif online and o.status not in TERMINAL:
         km=distance(loc.lat,loc.lng,o.delivery_lat,o.delivery_lng) if o.status=='PICKED_UP' else distance(loc.lat,loc.lng,o.pickup_lat,o.pickup_lng)+distance(o.pickup_lat,o.pickup_lng,o.delivery_lat,o.delivery_lng)
+        if config.BATCH_ROUTES:
+            others=planning.companions(s,o.rider_id,o.id)
+            if len(others)==1:
+                route=planning.plan(loc,[o,others[0]])
+                if route:
+                    km=route[1][o.id]
+                    data['route_stops']=[action for _,action,_ in route[2]]
         eta=max(0,round(km*1.25/config.ETA_SPEED_KMH*60))
     data.update({'location':point,'rider_location':point,'rider_online':online,'eta_minutes':eta,'eta_seconds':eta*60 if eta is not None else None,'eta':eta,'eta_method':'distance_estimate' if eta is not None else None})
     return data
@@ -104,5 +111,11 @@ def accept_offer(rid,offerid):
         require(offer.expires_at>now(),409,'OFFER_EXPIRED','Offer expired while accepting')
         require(loc and now()-loc.seen_at<config.OFFLINE_SECONDS,409,'RIDER_OFFLINE','Rider is offline')
         require(rider.reserved>0 and rider.active<rider.capacity,409,'CAPACITY','Rider capacity unavailable')
+        if config.BATCH_ROUTES and rider.active+rider.reserved>1:
+            require(planning.compatible(s,rider,loc,o),409,'DETOUR','Route no longer compatible')
+            require(offer.expires_at>now(),409,'OFFER_EXPIRED','Offer expired during planning')
         rider.reserved-=1; rider.active+=1; offer.status='ACCEPTED'; o.rider_id=rid; o.updated_at=now(); emit(s,o)
-        return serialize(o)
+        result=serialize(o)
+    operations.count('assignments')
+    operations.count('assignment_ms_total',round(1000*(result['updated_at']-result['ready_at']),2))
+    return result

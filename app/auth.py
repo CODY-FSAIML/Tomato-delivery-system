@@ -14,7 +14,9 @@ def current(credentials:HTTPAuthorizationCredentials|None=Depends(bearer)):
     try: claims=jwt.decode(credentials.credentials,config.JWT_SECRET,algorithms=['HS256'],issuer='tomato-live',options={'require':['sub','role','exp']})
     except jwt.PyJWTError: raise ApiError(401,'UNAUTHORIZED','Invalid or expired token')
     with tx() as s:
-        a=s.get(Actor,claims['sub']); require(a is not None and a.role==claims['role'],401,'UNAUTHORIZED','Unknown actor'); return a
+        a=s.get(Actor,claims['sub']); require(a is not None and a.role==claims['role'],401,'UNAUTHORIZED','Unknown actor')
+        a.token_expiry=int(claims['exp'])
+        return a
 
 def role(a,*roles): require(a.role in roles,403,'FORBIDDEN','Role not permitted')
 def rider_access(a,rid): require(a.role=='rider' and a.id==rid,403,'FORBIDDEN','Rider access denied')

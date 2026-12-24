@@ -46,15 +46,20 @@ def benchmark(db, args):
         if args[0] == 'sse':
             run('scripts/smoke_tracking.py', '--url', base)
         else:
-            run('scripts/simulate.py', '--url', base, '--orders', args[0],
-                '--riders', args[1], '--spread-seconds', args[2], *args[3:])
+            import json
+            sim=sp.run([sys.executable,'scripts/simulate.py','--url',base,'--orders',args[0],
+                        '--riders',args[1],'--spread-seconds',args[2],*args[3:]],
+                       env=env,stdout=sp.PIPE,text=True)
             row = db.execute("""SELECT
                 (SELECT count(*) FROM offers WHERE status='EXPIRED'),
                 (SELECT count(*) FROM actors WHERE active<>0 OR reserved<>0),
                 (SELECT count(*) FROM orders o WHERE status<>'DELIVERED' OR
                   (SELECT count(*) FROM offers f WHERE f.order_id=o.id AND
                    f.status='ACCEPTED' AND f.rider_id=o.rider_id)<>1)""").fetchone()
-            print('Expired offers, nonzero loads, inconsistent orders', row)
+            report=json.loads(sim.stdout)
+            report.update(offer_timeouts=row[0],nonzero_loads=row[1],inconsistent_orders=row[2])
+            print(json.dumps(report,indent=2),flush=True)
+            sim.check_returncode()
             assert row[1:] == (0, 0)
     finally:
         proc.terminate()

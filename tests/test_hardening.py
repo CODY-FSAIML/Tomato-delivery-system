@@ -205,3 +205,79 @@ def test_spatial_plan(client):
         lines=[row[0] for row in plan]
         print(*lines,sep=chr(10))
         assert any("ix_rider_geog" in line for line in lines)
+        dense=s.execute(text("EXPLAIN ANALYZE "+dispatch.PROBE_SQL),
+                        dict(fresh=0,lat=21.2,lng=81.3,meters=150000))
+        lines=[row[0] for row in dense]
+        print(*lines,sep=chr(10))
+        assert any('Index Scan using ix_rider_geog' in line for line in lines)
+
+def test_batch(client,monkeypatch):
+    monkeypatch.setattr(config,'BATCH_ROUTES',True)
+    a=actors(client,1,capacity=2)
+    r=a['riders'][0]
+    ids=[order(client,a) for _ in range(2)]
+    for oid in ids:
+        ready(client,a,oid)
+    drain()
+    pending=offers(client,r)
+    assert len(pending)==2
+    for offer in pending:
+        assert accept(client,r,offer['offer_id']).status_code==200
+    data=client.get('/api/orders/'+ids[0],headers=headers(r)).json()
+    assert data['route_stops']==['pickup','pickup','drop','drop']
+    assert status(client,a['restaurants'][0],ids[0],'CANCELLED').status_code==200
+    with tx() as s:
+        assert s.get(Actor,r['id']).active==1
+    assert status(client,r,ids[1],'PICKED_UP').status_code==200
+    oid=order(client,a)
+    with tx(True) as s:
+        s.get(Order,oid).delivery_lat=20.9
+        s.get(Order,ids[1]).delivery_lat=21.5
+    ready(client,a,oid)
+    drain()
+    assert not offers(client,r)
+    assert status(client,r,ids[1],'DELIVERED').status_code==200
+
+
+def test_surge_priority_and_age(client,monkeypatch):
+    from app.planning import due_job
+    monkeypatch.setattr(config,'SURGE',True)
+    a=actors(client,0)
+    ids=[order(client,a) for _ in range(3)]
+    for oid in ids:
+        ready(client,a,oid)
+    with tx(True) as s:
+        t=now()
+        for i,oid in enumerate(ids):
+            s.get(Job,oid).due_at=t-.2+i*.05
+            s.get(Order,oid).pickup_lat=21.111 if i else 22.111
+        assert due_job(s,t).order_id==ids[1]
+        assert due_job(s,t+20).order_id==ids[0]
+
+
+def test_quota_and_diagnostics(client,monkeypatch):
+    from app import operations
+    monkeypatch.setattr(config,'RATE_LIMIT',True)
+    a=actors(client,1)
+    r=a['riders'][0]
+    assert client.get('/ready').status_code==200
+    assert client.get('/api/admin/metrics',headers=headers(r)).status_code==403
+    with tx(True) as s:
+        admin=Actor(role='admin')
+        s.add(admin)
+        s.flush()
+        auth=dict(token=token(admin))
+    assert client.get('/api/admin/metrics',headers=headers(auth)).json()['free_capacity']==1
+    monkeypatch.setitem(operations.buckets,('location',r['id']),(int(time.monotonic()//60),120))
+    result=client.post('/api/riders/'+r['id']+'/location',headers=headers(r),json=dict(lat=0,lng=0))
+    assert result.status_code==429 and int(result.headers['Retry-After'])>0
+
+
+def test_docs(client):
+    paths=client.get('/openapi.json').json()['paths']
+    for route in ['/api/orders','/api/payments/webhook']:
+        assert paths[route]['post']['parameters'][0]['required']
+    webhook=paths['/api/payments/webhook']['post']['requestBody']
+    assert 'order_id' in webhook['content']['application/json']['schema']['properties']['data']['properties']
+    content=paths['/api/orders/{id}/track']['get']['responses']['200']['content']
+    assert list(content)==['text/event-stream']

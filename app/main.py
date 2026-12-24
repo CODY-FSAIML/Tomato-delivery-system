@@ -1,15 +1,16 @@
-import re, asyncio, hashlib, hmac, json, os, threading, random, logging
+import time, re, asyncio, hashlib, hmac, json, os, threading, random, logging
 from contextlib import asynccontextmanager
+from fastapi.openapi.utils import get_openapi
 from fastapi import FastAPI, Depends, Header, Request, Response
 from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException
 from sqlalchemy import select, func
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from pydantic import ValidationError
-from . import config, schemas, dispatch, support
+from . import operations, config, schemas, dispatch, support
 from .db import Actor, Location, Order, Offer, PaymentEvent, OrderEvent, tx, lock, now, init_db, SQLITE
 from .auth import current, token, role, order_access, rider_access, hash_password, verify_password
 from .service import create_order, change_status, accept_offer, snapshot, emit, serialize
@@ -25,20 +26,73 @@ async def lifespan(app):
                 s.add(Actor(role='admin',email=email,password_hash=hash_password(os.environ['ADMIN_PASSWORD'])))
     stop=threading.Event(); workers=[]
     if config.RUN_WORKER:
-        for _ in range(int(os.getenv('DISPATCH_WORKERS','1'))):
+        for _ in range(max(1,min(4,int(os.getenv('DISPATCH_WORKERS','1'))))):
             worker=threading.Thread(target=dispatch.run,args=(stop,),daemon=True); worker.start(); workers.append(worker)
-    yield
-    stop.set()
-    for worker in workers: worker.join(timeout=5)
+    app.state.workers=workers
+    try:
+        yield
+    finally:
+        stop.set()
+        for worker in workers: worker.join(timeout=5)
 
 app=FastAPI(title='Tomato Live',version='1.0.0',description='Durable asynchronous dispatch, signed payments, and live SSE tracking.',lifespan=lifespan)
+
+def contract():
+    if app.openapi_schema is None:
+        schema=get_openapi(title=app.title, version=app.version,
+                           description=app.description, routes=app.routes)
+        for path, header in [('/api/orders','Idempotency-Key'),('/api/payments/webhook','X-Signature')]:
+            for param in schema['paths'][path]['post']['parameters']:
+                if param['name']==header:
+                    param.update(required=True,schema={'type':'string'})
+        app.openapi_schema=schema
+    return app.openapi_schema
+
+
+app.openapi=contract
 
 def error(status,code,message,details=None):
     data={'code':code,'message':message}
     if details is not None: data['details']=details
     return JSONResponse(status_code=status,content={'error':data})
 @app.exception_handler(ApiError)
-async def api_error(r,e): return error(e.status,e.code,e.message)
+async def api_error(r,e):
+    response=error(e.status,e.code,e.message)
+    if e.status==429:
+        response.headers['Retry-After']=str(60-int(time.monotonic())%60)
+    return response
+
+@app.exception_handler(SQLAlchemyError)
+async def db_error(r,e):
+    operations.count('db_failures')
+    return error(503,'DATABASE_UNAVAILABLE','Database temporarily unavailable')
+
+@app.middleware('http')
+async def measure(request,call_next):
+    start=time.perf_counter()
+    try:
+        response=await call_next(request)
+    except Exception as exc:
+        operations.log.error('Request failed %s',type(exc).__name__)
+        return error(500,'INTERNAL_ERROR','Unexpected server error')
+    elapsed=round(1000*(time.perf_counter()-start),2)
+    operations.count('requests')
+    operations.count('request_ms_total',elapsed)
+    if elapsed>1000:
+        operations.log.warning(json.dumps(dict(event='slow_request',ms=elapsed,status=response.status_code)))
+    return response
+
+@app.get('/ready')
+def readiness():
+    require(not config.RUN_WORKER or any(w.is_alive() for w in app.state.workers),
+            503,'WORKER_UNAVAILABLE','No running dispatch thread')
+    return health()
+
+@app.get('/api/admin/metrics')
+def metrics(a=Depends(current)):
+    role(a,'admin')
+    return dict(operations.diagnostics(),worker_threads=sum(w.is_alive() for w in app.state.workers))
+
 @app.exception_handler(RequestValidationError)
 async def validation_error(r,e): return error(422,'VALIDATION_ERROR','Invalid request',[{'field':'.'.join(map(str,x['loc'])),'message':x['msg']} for x in e.errors()])
 @app.exception_handler(HTTPException)
@@ -74,10 +128,12 @@ def add_actor(s,actor_role,capacity=0,point=None,email=None,password=None):
     return a
 
 @app.post('/api/auth/register',status_code=201)
-def register(body:schemas.Credentials):
+def register(request:Request,body:schemas.Credentials):
+    operations.check('register',request.client.host if request.client else 'local',30)
     with tx(True) as s: return actor_json(add_actor(s,'customer',email=body.email.lower(),password=body.password))
 @app.post('/api/auth/login')
-def login(body:schemas.Credentials):
+def login(request:Request,body:schemas.Credentials):
+    operations.check('login',request.client.host if request.client else 'local',60)
     with tx() as s:
         a=s.scalar(select(Actor).where(Actor.email==body.email.lower())); require(a and verify_password(body.password,a.password_hash),401,'UNAUTHORIZED','Invalid credentials'); return actor_json(a)
 @app.post('/api/admin/actors',status_code=201)
@@ -86,7 +142,8 @@ def provision(body:schemas.Provision,a=Depends(current)):
     with tx(True) as s: return actor_json(add_actor(s,body.role,body.capacity,body.location,body.email.lower(),body.password))
 
 @app.post('/api/eval/actors')
-def eval_actors(body:schemas.EvalActors):
+def eval_actors(request:Request,body:schemas.EvalActors):
+    operations.check('eval_actors',request.client.host if request.client else 'local',30)
     require(config.ENABLE_EVAL,404,'NOT_FOUND','Not found')
     with tx(True) as s:
         result={'riders':[],'restaurants':[],'customers':[]}
@@ -99,6 +156,7 @@ def eval_actors(body:schemas.EvalActors):
 
 @app.post('/api/orders',status_code=201)
 def post_order(body:schemas.OrderCreate,response:Response,a=Depends(current),key:str|None=Header(None,alias='Idempotency-Key')):
+    operations.check('orders',a.id,120)
     result,created=create_order(a,body,key); response.status_code=201 if created else 200; return result
 @app.post('/api/orders/{id}/status')
 def post_status(id:str,body:schemas.StatusChange,a=Depends(current)): return change_status(a,id,body.status)
@@ -109,6 +167,7 @@ def get_order(id:str,a=Depends(current)):
 
 @app.post('/api/riders/{id}/location')
 def location(id:str,body:schemas.Point,a=Depends(current)):
+    operations.check('location',a.id,120)
     rider_access(a,id)
     with tx(True) as s:
         rider=s.get(Actor,id); require(rider and rider.role=='rider',404,'NOT_FOUND','Rider not found')
@@ -117,6 +176,7 @@ def location(id:str,body:schemas.Point,a=Depends(current)):
         return {'rider_id':id,'lat':body.lat,'lng':body.lng,'timestamp':t,'online':True}
 @app.get('/api/riders/{id}/offers')
 def get_offers(id:str,a=Depends(current)):
+    operations.check('offers',a.id,300)
     rider_access(a,id)
     with tx() as s:
         return {'offers':[{'offer_id':o.id,'order_id':o.order_id} for o in s.scalars(select(Offer).where(Offer.rider_id==id,Offer.status=='PENDING',Offer.expires_at>now()).order_by(Offer.created_at))]}
@@ -179,7 +239,7 @@ async def track(id:str,request:Request,a=Depends(current),last_event_id:str|None
         nonlocal cursor
         previous=first; last=now()
         if not last_event_id: yield frame(first,cursor)
-        while not await request.is_disconnected():
+        while now()<a.token_expiry and not await request.is_disconnected():
             data,events=await asyncio.to_thread(updates,cursor)
             for event_id,payload in events:
                 cursor=event_id
@@ -193,4 +253,6 @@ async def track(id:str,request:Request,a=Depends(current),last_event_id:str|None
     return StreamingResponse(stream(),media_type='text/event-stream',headers={'Cache-Control':'no-cache, no-transform','X-Accel-Buffering':'no'})
 
 @app.post('/api/support/ask')
-def support_ask(body:schemas.SupportAsk,a=Depends(current)): return support.ask(a,body.order_id,body.question)
+def support_ask(body:schemas.SupportAsk,a=Depends(current)):
+    operations.check('support',a.id,30)
+    return support.ask(a,body.order_id,body.question)
