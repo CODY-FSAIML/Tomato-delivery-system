@@ -8,19 +8,29 @@ The four contract tests passed with an invalid inherited DATABASE_URL. tests/con
 
 Applied migrations/001_backend_private.sql twice on disposable PostGIS 16 with seven placeholder tables and explicit grants to anon and authenticated. Both runs passed the migration's grant checks. All seven tables had RLS enabled and anon retained SELECT on an unrelated table. Hosted grants and backend access remain unverified. Apply as the table owner after initialization and verify the backend role can still read and write before rollout.
 
-|Requirement|Baseline location and status|Gap and verification plan|
-|---|---|---|
-|Contract|main.py routes, schemas.py aliases, test_contract|Verify headers, webhook schema, SSE and Azure paths|
-|M1|auth.py JWT, scrypt, owner checks|Add bad token, privileged access and stream denial cases|
-|M2|service.py NEXT, db.py unique key, test_contract|Restrict admin bypass, canonical decimals, test transition matrix|
-|M3|main.location, dispatch.candidates, db.init_db|Check KNN, EXPLAIN, SSL, grants, reconnect and stale locations|
-|M4|dispatch.process_one, service.accept_offer, test_contract|Exercise rollback, expiry, cancellation and delivery races on PostGIS|
-|M5|main.track, service.snapshot, smoke_tracking|Prevent terminal location disclosure, replay and measure SSE|
-|M6|main.payment, test_contract|Strict syntax, stale signature and duplicate races|
-|M7|support.ask, test_contract|Verify fallback, dispatch facts and injection resistance|
-|G1|tests/test_contract.py partial|Isolate destructive tests and assert database invariants|
-|G2|scripts/simulate.py partial|Add percentiles, SSE, seed and run three workloads|
-|A|Capacity only|Test bounded route planner and ETA|
-|B|No scoring|Test bounded queue priority|
-|C|No limiter|Verify quota and retry headers|
-|Engineering|Dockerfile, compose.yaml, .github/workflows|Verify database privileges, pool bounds, metrics, readiness and CI configuration|
+## Branch evidence
+
+C = tests/test_contract.py. H = tests/test_hardening.py. Local verification used PostgreSQL 16.4 and PostGIS 3.4.3. Refer to TEST_REPORT.md for measured values and reproduction commands.
+
+| Requirement | Implementation | Verification and result | Remaining work |
+|---|---|---|---|
+| Contract | app/main.py, schemas.py | C exercises evaluator flows. H test_docs checks required headers, webhook data and SSE content. Live OpenAPI paths present. | Check deployed branch after approval. |
+| M1 JWT and roles | auth.py, main.py | C missing token, H test_auth_and_grounding, test_registration_and_admin, test_all_transitions pass for forged/expired JWT, owner, role, rider and stream checks. | Configure stable secrets and disable privileged eval after judging. |
+| M1 validation | schemas.py, main.py | H invalid coordinates, negative and overprecision amounts, disabled evaluation pass. | Registration ignores a supplied privileged role and creates a customer. |
+| M2 lifecycle | service.change_status, service.emit | H all transitions, payment gate, cancellation, repeated delivery and terminal GPS pass. | Refunds outside simulation. |
+| M2 creation | service.create_order, db.Order | C eight parallel creates. H canonical decimal and conflict pass. | Old fingerprints may differ across upgrades. |
+| M3 storage | db.py, main.location | H stale then fresh rider. Simulator moves 100 riders. | 1k to 10k rider rates calculated only. |
+| M3 query | dispatch.PROBE_SQL, NEAREST_SQL | H test_spatial_plan verifies KNN and radius index use on 10k synthetic rows. C nearest and timeout pass. | Verify hosted search path, version, TLS chain and grants. |
+| M4 durable queue | service.change_status, dispatch.process_one | C parallel drain, H test_worker_rollback pass. | Actual process kill and database outage drill pending. |
+| M4 assignment | db.Actor, Offer, service.accept_offer | C 16 orders for 10 slots, triple acceptance. H expiry, offline, delivery and cancellation races pass. | No automatic reassignment of accepted orders. |
+| M5 stream | main.track, scripts/smoke_tracking.py, azure_smoke.py | Local status, ETA, GPS and replay pass. Existing Azure build delivered initial snapshot, four heartbeats and cancellation. | Hosted movement and bulk fan-out pending. |
+| M5 ETA | service.snapshot, planning.py | C pickup, H terminal privacy and batch sequence pass. | Distance model only. |
+| M6 webhook | main.payment, process_payment, db.PaymentEvent | C signature, amount and replay. H missing, stale, malformed, byte mutation, unknown order and concurrent duplicates pass. | Judging secret only for mock payments. |
+| M7 support | support.py | C assigned reason. H unauthorized, fabricated ID, injection and provider exception fallback pass. | External tool selection unverified. |
+| G1 races | scripts/isolated.py, tests | PostgreSQL suite passed with direct counter and offer checks. | CI branch run pending. |
+| G2 simulator | scripts/simulate.py, isolated.py | 20/20, 200/200 and 300/300 delivered with zero invariant failures. | Local only. Direct HTTP mode lacks server-side expiry totals. |
+| A route batching | planning.plan, compatible, service.snapshot | H test_batch verifies two assignments, precedence, cancellation isolation and detour rejection. | Disabled by default. Advisory stops, no navigation integration. |
+| B surge | planning.due_job | H test_surge_priority_and_age passes on both engines. | Disabled by default. Benchmark aggregate cost before enabling. |
+| C quotas | operations.check, main.py | H test_quota_and_diagnostics verifies 429 and retry header. Enabled during final HTTP benchmarks. | Per-process only. |
+| Engineering | operations.py, db.py, Dockerfile, compose.yaml, .github/workflows | SQL health, readiness, admin metrics, syntax, dependencies and Compose validation. Baseline GitHub Actions succeeded. | New branch deployment and B1 profiling pending. |
+| Hosted privacy | migrations/001_backend_private.sql, scripts/audit_grants.py | Local owner migration and anonymous denial passed. | Hosted CA verification blocked. Review views, functions and live role access before deployment. |
