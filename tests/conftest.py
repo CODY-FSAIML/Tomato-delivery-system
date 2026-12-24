@@ -27,6 +27,9 @@ for key, value in {
     "WEBHOOK_SECRET": "test-only-webhook",
     "ADMIN_EMAIL": "",
     "ADMIN_PASSWORD": "",
+    "GEMINI_API_KEY": "",
+    "AI_PROVIDER": "",
+    "AI_MODEL": "",
     "OPENAI_API_KEY": "",
 }.items():
     _env.setenv(key, value)

@@ -13,7 +13,7 @@ os.chdir(Path(__file__).resolve().parents[1])
 password = secrets.token_hex(20)
 env = dict(os.environ, POSTGRES_PASSWORD=password, TOMATO_TEST_PASSWORD=password,
            JWT_SECRET=secrets.token_hex(32), WEBHOOK_SECRET=secrets.token_hex(24),
-           RUN_WORKER='true', ENABLE_EVAL='true', OPENAI_API_KEY='', ADMIN_EMAIL='',
+           RUN_WORKER='true', ENABLE_EVAL='true', GEMINI_API_KEY='', OPENAI_API_KEY='', ADMIN_EMAIL='',
            DISPATCH_WORKERS='2', PYTHONUNBUFFERED='1')
 
 

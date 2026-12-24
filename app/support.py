@@ -1,5 +1,5 @@
 """Grounded tool-backed support; the model only selects an intent, not factual content."""
-import os, json, logging
+import os, json, logging, re
 import httpx
 from sqlalchemy import select
 from .db import tx, Order, Offer, now
@@ -29,19 +29,72 @@ def classify_delay(d):
 
 TOOL={'type':'function','function':{'name':'get_order_context','description':'Fetch authorized live order data for the current support request.','parameters':{'type':'object','properties':{'intent':{'type':'string','enum':['where','late']}},'required':['intent'],'additionalProperties':False}}}
 
+GEMINI_MODEL = 'gemini-3.1-flash-lite'
+GEMINI_URL = 'https://generativelanguage.googleapis.com/v1beta/models/'
+
+
+def provider():
+    configured = os.getenv('AI_PROVIDER', '').strip().lower()
+    return configured or ('gemini' if os.getenv('GEMINI_API_KEY') else 'openai')
+
+
+def gemini_model():
+    model = os.getenv('AI_MODEL') or GEMINI_MODEL
+    if not re.fullmatch(r'gemini-[a-z0-9.-]+', model):
+        raise ValueError('Invalid Gemini model')
+    return model
+
+
+def select_intent(name, question):
+    # Only send vocabulary from this closed set. Exclude free text and all identifiers.
+    cues = re.findall(r'\b(?:where|when|location|eta|why|late|delay|delayed|slow|taking)\b',
+                      question.lower())
+    prompt = 'Select the order support tool intent from these keywords: ' + ' '.join(dict.fromkeys(cues))
+    if name == 'gemini':
+        declaration = TOOL['function']
+        response = httpx.post(
+            GEMINI_URL + gemini_model() + ':generateContent',
+            headers={'x-goog-api-key': os.environ['GEMINI_API_KEY']},
+            json={'contents': [{'role':'user','parts':[{'text':prompt}]}],
+                  'tools': [{'functionDeclarations':[{
+                      'name':declaration['name'], 'description':declaration['description'],
+                      'parametersJsonSchema':declaration['parameters']}]}],
+                  'toolConfig': {'functionCallingConfig': {
+                      'mode':'ANY','allowedFunctionNames':['get_order_context']}}},
+            timeout=8)
+        parts = response.raise_for_status().json()['candidates'][0]['content']['parts']
+        call, = [part['functionCall'] for part in parts if 'functionCall' in part]
+        args = call['args']
+    else:
+        base = os.getenv('AI_BASE_URL') or os.getenv('OPENAI_BASE_URL','https://api.openai.com/v1')
+        response = httpx.post(base.rstrip('/')+'/chat/completions',
+            headers={'Authorization':'Bearer '+os.environ['OPENAI_API_KEY']},
+            json={'model':os.getenv('AI_MODEL') or os.getenv('SUPPORT_MODEL','gpt-4.1-mini'),
+                  'messages':[{'role':'user','content':prompt}], 'tools':[TOOL],
+                  'tool_choice':{'type':'function','function':{'name':'get_order_context'}}},
+            timeout=8)
+        item, = response.raise_for_status().json()['choices'][0]['message']['tool_calls']
+        call = item['function']
+        args = json.loads(call['arguments'])
+    if call['name'] != 'get_order_context' or args not in ({'intent':'where'}, {'intent':'late'}):
+        raise ValueError('Unexpected tool response')
+    return args['intent']
+
+
 def ask(actor,order_id,question):
-    # Always authorize before any external call; no order/customer data leaves the service.
     data=get_order_context(actor,order_id)
     intent='late' if any(x in question.lower() for x in ('late','delay','slow','taking','why')) else 'where'
     mode='deterministic_tool'
-    if os.getenv('OPENAI_API_KEY'):
+    name = provider()
+    if (name == 'gemini' and os.getenv('GEMINI_API_KEY')) or (name == 'openai' and os.getenv('OPENAI_API_KEY')):
         try:
-            resp=httpx.post((os.getenv('AI_BASE_URL') or os.getenv('OPENAI_BASE_URL','https://api.openai.com/v1')).rstrip('/')+'/chat/completions',headers={'Authorization':'Bearer '+os.environ['OPENAI_API_KEY']},json={'model':os.getenv('AI_MODEL') or os.getenv('SUPPORT_MODEL','gpt-4.1-mini'),'messages':[{'role':'system','content':'Choose the get_order_context tool intent: where or late. Do not answer directly.'},{'role':'user','content':question}],'tools':[TOOL],'tool_choice':{'type':'function','function':{'name':'get_order_context'}}},timeout=8)
-            resp.raise_for_status(); call=resp.json()['choices'][0]['message']['tool_calls'][0]['function']
-            if call['name']=='get_order_context':
-                selected=json.loads(call['arguments'])['intent']
-                if selected in {'where','late'}: intent=selected; mode='llm_tool_call'; data=get_order_context(actor,order_id)
-        except Exception: log.warning('Support intent model unavailable; using grounded fallback')
+            selected = select_intent(name, question)
+        except Exception:
+            log.warning('Support intent model unavailable, using grounded fallback')
+        else:
+            data=get_order_context(actor,order_id)
+            intent=selected
+            mode='llm_tool_call'
     reason=classify_delay(data)
     descriptions={'OFFER_TIMEOUT':'The latest offer expired. Dispatch is retrying.','NONE':'The order is no longer in progress.','PAYMENT_PENDING':'Payment has not yet been confirmed.','RESTAURANT_ACCEPTANCE_PENDING':'The restaurant has not accepted the order yet.','PREPARATION_PENDING':'The restaurant is preparing the order or has not marked it ready.','AWAITING_RIDER':'The food is ready and dispatch is looking for a rider.','RIDER_LOCATION_STALE':'The assigned rider has not sent a recent location; the exact cause is unknown.','AWAITING_PICKUP':'A rider is assigned but pickup has not been confirmed.','IN_TRANSIT':'The rider has picked up the order and is on the way.','IN_TRANSIT_CAUSE_UNVERIFIED':'The order is in transit; we cannot verify the reason for the elapsed time.','UNKNOWN':'The reason is not known from current records.'}
     answer=f"Your order status is {data['status'].replace('_',' ').lower()}. {descriptions[reason]}"

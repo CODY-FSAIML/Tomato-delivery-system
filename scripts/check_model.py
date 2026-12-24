@@ -8,14 +8,22 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 
 
 def check():
-    if not os.environ.get('OPENAI_API_KEY'):
-        raise SystemExit('Set OPENAI_API_KEY in the process environment first.')
+    os.environ['AI_PROVIDER']='gemini'
+    if not os.environ.get('GEMINI_API_KEY'):
+        raise SystemExit('Set GEMINI_API_KEY in the process environment first.')
     with tempfile.TemporaryDirectory() as tmp:
         os.environ.update(DATABASE_URL='sqlite:///'+(Path(tmp)/'model.db').as_posix(),
                           RUN_WORKER='false', ENABLE_EVAL='true', ADMIN_EMAIL='')
         from fastapi.testclient import TestClient
         from app.main import app
         from app.db import engine
+        from app.support import GEMINI_URL, gemini_model
+        import httpx
+        model=gemini_model()
+        result=httpx.get(GEMINI_URL+model,headers={'x-goog-api-key':os.environ['GEMINI_API_KEY']},timeout=10)
+        if result.status_code!=200 or 'generateContent' not in result.json().get('supportedGenerationMethods',[]):
+            raise SystemExit(f'Gemini model unavailable (HTTP {result.status_code})')
+        print('Gemini generateContent available for',model)
         try:
             with TestClient(app) as client:
                 actors=client.post('/api/eval/actors',json=dict(customers=1,riders=0,restaurants=1,
@@ -26,6 +34,8 @@ def check():
                 for question in ['Where is my order?', 'Why is my order late?']:
                     data=client.post('/api/support/ask',headers=auth,
                         json=dict(order_id=order['id'],question=question)).raise_for_status().json()
+                    if ('cannot confirm' in data['answer']) != question.startswith('Why'):
+                        raise SystemExit('Incorrect intent')
                     if (data['mode'],data['status'],data['delay_reason']) != ('llm_tool_call','PLACED','PAYMENT_PENDING'):
                         raise SystemExit('Provider selection or grounding failed')
                 print('Provider tool calls and grounded status passed')
