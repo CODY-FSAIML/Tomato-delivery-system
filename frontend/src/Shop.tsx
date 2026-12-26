@@ -2,6 +2,7 @@ import { useState, useRef } from "react";
 import { Plus, Minus, ShoppingBag, Search } from "lucide-react";
 import { menu, venues, photo, categories } from "./menu";
 import type { Order } from "./api";
+import { local } from "./environment";
 const query = new URLSearchParams(location.search);
 export function Shop({
   checkout,
@@ -185,7 +186,7 @@ export function Shop({
             </h3>
             <button
               className="btn"
-              disabled={busy}
+              disabled={busy || !local}
               onClick={() =>
                 checkout(
                   kitchen,
@@ -195,7 +196,7 @@ export function Shop({
                 )
               }
             >
-              Create order
+              {local ? "Create order" : "Checkout unavailable in preview"}
             </button>
             <p>Simulated payment only</p>
           </>

@@ -48,8 +48,11 @@ for (const width of [1440, 390])
     await click("Confirm pickup");
     await click("Move rider");
     await click("Customer tracking");
-    await click("Ask support");
-    await expect(page.getByText(/deterministic_tool/)).toBeVisible();
+    await click("Where is my order?");
+    await expect(
+      page.getByText(/Your order status is picked up/),
+    ).toBeVisible();
+    await expect(page.getByText(/deterministic_tool/)).toHaveCount(0);
     await page.evaluate(() => window.scrollTo(0, 0));
     await expect(page.getByText(/min .*estimated/)).toBeVisible();
     await shot("tracking");
@@ -60,6 +63,9 @@ for (const width of [1440, 390])
     ).toBeVisible();
     await click("engineering");
     await page.getByText("Request inspector").waitFor();
+    await expect(
+      page.locator("code").filter({ hasText: "deterministic_tool" }),
+    ).toBeVisible();
     await shot("engineering");
     expect(errors).toEqual([]);
   });

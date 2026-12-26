@@ -2,6 +2,8 @@
 
 [Demo guide](../docs/RECRUITER_DEMO.md) · [Security](../docs/FRONTEND_SECURITY_REVIEW.md) · [Test results](../docs/FRONTEND_TEST_REPORT.md) · [Proposed hosting](../docs/FRONTEND_DEPLOYMENT.md)
 
+The [Stage 1 integration report](../docs/STAGE1.md) supersedes the original test snapshot. The hosted preview keeps session creation and checkout disabled. [Customer support example](../docs/screens/support-390.png).
+
 ![Desktop](../docs/screens/home-1440.jpg)
 
 Use a fresh Python environment with the repository's requirements-dev.txt, Node 26 and npm 11 (versions tested). From the repository root in PowerShell, with Python activated:

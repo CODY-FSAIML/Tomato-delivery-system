@@ -42,7 +42,7 @@ function Probe({ path }: { path: string }) {
     </button>
   );
 }
-export default function Engineering() {
+export default function Engineering({ sources }: { sources: string[] }) {
   const rows = traces.slice();
   return (
     <>
@@ -108,6 +108,32 @@ export default function Engineering() {
           </div>
         </div>
         <div>
+          <section className="panel">
+            <h3>Support sources</h3>
+            {sources.length ? (
+              <>
+                <p>Recent replies, newest first</p>
+                <ol>
+                  {sources
+                    .slice(-5)
+                    .reverse()
+                    .map((s, i) => (
+                      <li key={i}>
+                        <code>{s}</code>
+                      </li>
+                    ))}
+                </ol>
+              </>
+            ) : (
+              <p>No replies yet.</p>
+            )}
+            <p>
+              Order snapshots use the authorized receipt. A deterministic reply
+              can mean no model was configured or selection failed. A model tool
+              call confirms intent selection only. The API does not identify the
+              provider.
+            </p>
+          </section>
           {notes.map(([title, text]) => (
             <details className="panel" key={title}>
               <summary>{title}</summary>

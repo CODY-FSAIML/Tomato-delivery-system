@@ -4,7 +4,8 @@ import {
   QueryClientProvider,
   useQueries,
 } from "@tanstack/react-query";
-import { useForm } from "react-hook-form";
+import { Support, useSupport } from "./Support";
+import "./support.css";
 import { motion, useReducedMotion } from "motion/react";
 import { RotateCcw, Bike, Store, ShoppingBag, CodeXml } from "lucide-react";
 import {
@@ -47,13 +48,12 @@ function Demo() {
     [pos, setPositions] = useState<
       Record<number, Point & { timestamp: number }>
     >({}),
-    [answer, setAnswer] = useState(""),
     [moves, setMoves] = useState(0),
     [guided, setGuided] = useState(true);
   const lock = useRef(false),
     started = useRef(false),
     reduce = useReducedMotion();
-  const { register, handleSubmit } = useForm<{ question: string }>();
+  const chat = useSupport();
   const customer = session?.customers[0],
     current = session?.riders[rider],
     venue =
@@ -199,7 +199,7 @@ function Demo() {
     "Confirm pickup with rider " + (assigned + 1),
     !moves
       ? "Move the rider, then check customer tracking"
-      : !answer
+      : !chat.turns.some((t) => t.reply)
         ? "Try order support in Customer, then return to Rider"
         : "Confirm delivery",
     "Session summary",
@@ -228,7 +228,7 @@ function Demo() {
           </a>
           <button disabled={busy} onClick={() => location.assign("/demo")}>
             <RotateCcw size={16} />
-            Restart demo
+            {local ? "Restart demo" : "Reset preview"}
           </button>
         </div>
       </header>
@@ -246,7 +246,7 @@ function Demo() {
             </button>
           ))}
         </div>
-        {role !== "engineering" && (
+        {local && role !== "engineering" && (
           <section className="guide">
             <div>
               <button onClick={() => setGuided(!guided)} aria-expanded={guided}>
@@ -293,7 +293,11 @@ function Demo() {
         >
           <Suspense fallback={<p>Loading view…</p>}>
             {role === "engineering" ? (
-              <Engineering />
+              <Engineering
+                sources={chat.turns.flatMap((t) =>
+                  t.source ? [t.source] : [],
+                )}
+              />
             ) : !o && role === "customer" ? (
               <Shop
                 busy={busy}
@@ -552,30 +556,7 @@ function Demo() {
                         ))}
                         <h3>Total ₹{o.total}</h3>
                         {role === "customer" && (
-                          <form
-                            onSubmit={handleSubmit(({ question }) =>
-                              run(async () => {
-                                const data = await api.ask(
-                                  customer!,
-                                  o.id,
-                                  question,
-                                );
-                                setAnswer(data.answer + " · " + data.mode);
-                              }),
-                            )}
-                          >
-                            <label>
-                              Order support
-                              <input
-                                required
-                                maxLength={1000}
-                                defaultValue="Where is my order?"
-                                {...register("question")}
-                              />
-                            </label>
-                            <button disabled={busy}>Ask support</button>
-                            <p role="status">{answer}</p>
-                          </form>
+                          <Support chat={chat} customer={customer!} id={o.id} />
                         )}
                       </aside>
                     )}

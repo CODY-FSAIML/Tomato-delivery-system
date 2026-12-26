@@ -55,3 +55,26 @@ it("renders filtered menu and empty bag", async () => {
   expect(html).not.toContain("Add Butter chicken");
   expect(html).toContain("Your bag");
 });
+
+import { topic, describe } from "../src/Support";
+it.each([
+  ["what did i ordered", "receipt"],
+  ["What did I order?", "receipt"],
+  ["How much did I pay for what I ordered?", "total"],
+  ["Is my payment complete?", "payment"],
+  ["Who is my rider?", "assignment"],
+  ["How much longer until my items arrive?", "tracking"],
+  ["What is my ETA?", "tracking"],
+  ["Where is my rider?", "tracking"],
+])("routes %s", (question, kind) => expect(topic(question)).toBe(kind));
+it("reports confirmed assignment without disclosing the rider id", () => {
+  expect(
+    describe("assignment", {
+      rider_id: "private",
+      status: "READY",
+      items: [],
+      total: 897,
+      paid: true,
+    }),
+  ).toBe("A rider has been assigned to your order.");
+});

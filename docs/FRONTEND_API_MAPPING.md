@@ -17,3 +17,7 @@ The public /openapi.json and app.main.app.openapi() compared equal as JSON (16 p
 | GET /health and /ready | Public | status |
 
 The remaining four paths cover register, login, admin actor provisioning and admin metrics. The frontend never calls them. POST /_local/start and POST /_local/{order UUID} exist solely in frontend/local.py. They are absent from the deployed API. Vite does not supply them.
+
+## Stage 1 support routing
+
+The browser answers receipt, total, assignment and payment questions using a fresh authorized GET for the active order. It checks the returned order ID. Delivery and delay questions use POST /api/support/ask, verifying order_id, answer and mode. Engineering shows order_snapshot, deterministic_tool or llm_tool_call. Neither raw chat text nor JWTs are copied into that source list. Chat history stays in memory for the tab and is limited to 25 turns. Each question stands alone. No model configuration changes.

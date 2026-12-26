@@ -1,3 +1,5 @@
+For the latest integration checks see [Stage 1](STAGE1.md). The original measurements below predate the support and packaging changes.
+
 # Local verification · 26 December 2026
 
 - Node 26.15.0, npm 11.21.3, Windows, installed Chrome, Python 3.11. Strict TypeScript and Vite 8 production build passed. ESLint passed.

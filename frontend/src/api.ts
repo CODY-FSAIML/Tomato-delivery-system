@@ -1,5 +1,6 @@
 import { z } from "zod";
-export const local = globalThis.location?.origin === "http://127.0.0.1:4180";
+import { local } from "./environment";
+export { local };
 const point = z.object({ lat: z.number(), lng: z.number() });
 export type Point = z.infer<typeof point>;
 const actor = z.object({
@@ -193,7 +194,11 @@ export const api = {
     call(order, "/api/riders/" + a.id + "/offers/" + id + "/accept", a, {}),
   ask: (a: Actor, order_id: string, question: string) =>
     call(
-      z.object({ answer: z.string(), mode: z.string() }),
+      z.object({
+        answer: z.string().min(1),
+        order_id: z.string().uuid(),
+        mode: z.enum(["deterministic_tool", "llm_tool_call"]),
+      }),
       "/api/support/ask",
       a,
       { order_id, question },

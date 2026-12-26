@@ -1,8 +1,10 @@
 import time, re, asyncio, hashlib, hmac, json, os, threading, random, logging
 from contextlib import asynccontextmanager
+from pathlib import Path
 from fastapi.openapi.utils import get_openapi
 from fastapi import FastAPI, Depends, Header, Request, Response
-from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException
 from sqlalchemy import select, func
@@ -103,9 +105,25 @@ async def integrity_error(r,e): return error(409,'CONFLICT','Request conflicts w
 async def unexpected_error(r,e):
     logging.getLogger(__name__).error('Unexpected API error %s', type(e).__name__); return error(500,'INTERNAL_ERROR','Unexpected server error')
 
-@app.get('/', include_in_schema=False)
-def root():
-    return RedirectResponse(url='/docs')
+# Only the release package contains web/. Never register a catch-all SPA route.
+_web = Path(__file__).resolve().parents[1] / "web"
+if (_web / "index.html").is_file():
+    def frontend_page():
+        return FileResponse(_web / "index.html", headers={"Cache-Control": "no-cache"})
+
+    for _route in ("/", "/demo", "/customer", "/restaurant", "/rider", "/engineering"):
+        app.add_api_route(_route, frontend_page, methods=["GET", "HEAD"], include_in_schema=False)
+
+    @app.get("/NOTICE.txt", include_in_schema=False)
+    def notice():
+        return FileResponse(_web / "NOTICE.txt", media_type="text/plain")
+
+    app.mount("/assets", StaticFiles(directory=_web / "assets"), name="ui-assets")
+    app.mount("/images", StaticFiles(directory=_web / "images"), name="ui-images")
+else:
+    @app.get('/', include_in_schema=False)
+    def root():
+        return RedirectResponse(url='/docs')
 
 @app.get('/favicon.ico', include_in_schema=False)
 def favicon():
