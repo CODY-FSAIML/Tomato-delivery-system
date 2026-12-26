@@ -273,32 +273,63 @@ def test_quota_and_diagnostics(client,monkeypatch):
     assert result.status_code==429 and int(result.headers['Retry-After'])>0
 
 
-def test_demo_429_preserves_retry_header():
-    from fastapi.testclient import TestClient
-    from http.cookies import SimpleCookie
-    from app.demo import gateway
+def test_demo_admission_capacity_and_retry_limits(monkeypatch):
+    import asyncio
+    from contextlib import AsyncExitStack
+    import httpx
+    from app.demo import gateway, Session
 
-    app, sessions = gateway('https://demo.example')
+    app, _ = gateway('https://demo.example')
     origin = 'https://demo.example'
     headers = {
-        'Host': 'demo.example',
         'Origin': origin,
         'X-Demo': '1',
         'Sec-Fetch-Site': 'same-origin',
-        'Content-Type': 'application/json',
     }
-    with TestClient(app) as demo:
-        first = demo.post('/start', headers=headers, json={})
-        assert first.status_code == 200
-        cookies = SimpleCookie()
-        cookies.load(first.headers['set-cookie'])
-        cookie_name = next(iter(cookies))
-        cookie_headers = {**headers, 'Cookie': f'{cookie_name}={cookies[cookie_name].value}'}
-        second = demo.post('/start', headers=headers, json={})
-        assert second.status_code == 429
-        assert int(second.headers['Retry-After']) > 0
-        end = demo.post('/end', headers=cookie_headers, json={})
-        assert end.status_code == 200
+
+    async def open_session(session):
+        session.info = {'riders': [], 'restaurants': [], 'customers': []}
+        session.owner = 'customer'
+        session.kitchens = []
+        session.riders = []
+
+    monkeypatch.setattr(Session, 'open', open_session)
+
+    async def exercise():
+        async with AsyncExitStack() as stack:
+            clients = []
+            for _ in range(6):
+                clients.append(await stack.enter_async_context(httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=app), base_url=origin)))
+
+            async def start(index):
+                return await clients[index].post('/start', headers=headers, json={})
+
+            async def end(index):
+                return await clients[index].post('/end', headers=headers, json={})
+
+            try:
+                for index in range(3):
+                    assert (await start(index)).status_code == 200
+                full = await start(3)
+                assert full.status_code == 429
+                assert full.headers['Retry-After'] == '60'
+
+                assert (await end(0)).status_code == 200
+                assert (await start(3)).status_code == 200
+                assert (await end(1)).status_code == 200
+                assert (await start(4)).status_code == 200
+                for index in (2, 3, 4):
+                    assert (await end(index)).status_code == 200
+
+                start_limited = await start(5)
+                assert start_limited.status_code == 429
+                assert int(start_limited.headers['Retry-After']) > 60
+            finally:
+                for client in clients:
+                    await client.post('/end', headers=headers, json={})
+
+    asyncio.run(exercise())
 
 
 def test_docs(client):

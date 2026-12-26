@@ -19,7 +19,7 @@ API-first food delivery dispatch service. Python/FastAPI, PostgreSQL/PostGIS, du
 | G2 Simulator | Local 200 orders / 100 riders passed. Local 300 orders / 100 riders over 120 seconds passed. Hosted load remains untested. |
 | Bonus A Batching | Azure showed two pickups and two drops on one rider's route. |
 | Bonus B Surge | Azure offered the higher-pressure job first in a two-zone check. |
-| Bonus C Rate limiting | Azure returned 429 with Retry-After. Quotas are per process. |
+| Bonus C Rate limiting | API quotas are per process. The hosted demo allows 3 concurrent sessions and 5 starts per client address per 10 minutes. |
 
 See the [contract and checklist audit](COMPLIANCE.md) for evidence boundaries and the outstanding five-day commit history requirement.
 

@@ -25,6 +25,9 @@ MENU = {
     'Harvest bowl': (2, 249), 'House latte': (2, 149), 'Chilli ramen': (2, 339),
 }
 TTL = 900
+MAX_ACTIVE_SESSIONS = 3
+MAX_STARTS_PER_CLIENT = 5
+START_WINDOW_SECONDS = 600
 NO_STORE = {'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'}
 
 
@@ -247,10 +250,10 @@ def gateway(origin):
             async with admission:
                 if session and session.deadline > time.monotonic():
                     return JSONResponse(dict(session.info, order=session.oid), headers=NO_STORE)
-                require(not active, 429, retry_after=60)
+                require(len(active) < MAX_ACTIVE_SESSIONS, 429, retry_after=60)
                 client = request.client.host if request.client else 'unknown'
                 client_starts = starts.setdefault(client, deque())
-                limit(client_starts, 2, 600)
+                limit(client_starts, MAX_STARTS_PER_CLIENT, START_WINDOW_SECONDS)
                 session = Session()
                 try:
                     await asyncio.wait_for(session.open(), 10)
