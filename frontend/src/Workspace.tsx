@@ -1,3 +1,4 @@
+import { hosted } from "./environment";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import {
   QueryClient,
@@ -10,7 +11,7 @@ import { motion, useReducedMotion } from "motion/react";
 import { RotateCcw, Bike, Store, ShoppingBag, CodeXml } from "lucide-react";
 import {
   api,
-  local,
+  interactive,
   stages,
   type Session,
   type Order,
@@ -121,13 +122,17 @@ function Demo() {
     }
   }
   async function ping(s: Session, i: number, p: Point) {
-    const data = await api.locate(s.riders[i], p);
+    const data = await api.locate(s.riders[i], { lat: p.lat, lng: p.lng });
     setPositions((v) => ({ ...v, [i]: data }));
   }
   const start = () =>
     run(async () => {
       const s = await api.start();
       setSession(s);
+      if (s.order) {
+        setOrder(await api.get(s.customers[0], s.order));
+        return;
+      }
       await Promise.all(
         s.riders.map((_, i) =>
           ping(s, i, { lat: s.near.lat + 0.001 * (i + 1), lng: s.near.lng }),
@@ -135,7 +140,7 @@ function Demo() {
       );
     });
   useEffect(() => {
-    if (location.pathname === "/demo" && local && !started.current) {
+    if (location.pathname === "/demo" && interactive && !started.current) {
       started.current = true;
       void start();
     }
@@ -226,9 +231,17 @@ function Demo() {
             />
             Tomato<span>Live</span>
           </a>
-          <button disabled={busy} onClick={() => location.assign("/demo")}>
+          <button
+            disabled={busy}
+            onClick={() =>
+              run(async () => {
+                if (hosted && session) await api.end().catch(() => undefined);
+                location.assign("/demo");
+              })
+            }
+          >
             <RotateCcw size={16} />
-            {local ? "Restart demo" : "Reset preview"}
+            {interactive ? "Restart demo" : "Reset preview"}
           </button>
         </div>
       </header>
@@ -246,19 +259,24 @@ function Demo() {
             </button>
           ))}
         </div>
-        {local && role !== "engineering" && (
+        {interactive && role !== "engineering" && (
           <section className="guide">
             <div>
               <button onClick={() => setGuided(!guided)} aria-expanded={guided}>
                 Guided mode {guided ? "on" : "off"}
               </button>{" "}
               <small>
-                {session ? "Local session" : "Demo"} · {step}/8
+                {session ? (hosted ? "Private demo" : "Local session") : "Demo"}{" "}
+                · {step}/8
               </small>
               {guided && <h3>{prompts[step]}</h3>}
             </div>
             {!session ? (
-              <button className="btn" disabled={busy || !local} onClick={start}>
+              <button
+                className="btn"
+                disabled={busy || !interactive}
+                onClick={start}
+              >
                 {busy ? "Starting…" : "Start demo"}
               </button>
             ) : next !== role ||
@@ -274,7 +292,7 @@ function Demo() {
             ) : null}
           </section>
         )}
-        {!local && (
+        {!interactive && (
           <p className="notice">
             Browse sample data here. Live actions require the isolated local
             demo runner.
@@ -304,6 +322,11 @@ function Demo() {
                 checkout={(v, items, drop, key) =>
                   run(async () => {
                     const s = session || (await api.start());
+                    if (s.order) {
+                      setSession(s);
+                      setOrder(await api.get(s.customers[0], s.order));
+                      return;
+                    }
                     setSession(s);
                     setOrder(
                       await api.create(

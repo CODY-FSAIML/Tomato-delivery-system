@@ -91,7 +91,7 @@ export function useSupport() {
   const pending = !!last && !last.reply && !last.error;
   async function send(customer: Actor, id: string, input: string) {
     const question = input.trim();
-    if (!question || question.length > 1000 || lock.current) return;
+    if (!question || question.length > 500 || lock.current) return;
     lock.current = true;
     const turn: Turn = { question };
     set((prev) => [...prev.slice(-24), turn]);
@@ -215,7 +215,7 @@ export function Support({
           Ask about this order
           <input
             {...register("question")}
-            maxLength={1000}
+            maxLength={500}
             placeholder="Type a question…"
           />
         </label>

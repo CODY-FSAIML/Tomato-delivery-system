@@ -34,6 +34,9 @@ async def lifespan(app):
     try:
         yield
     finally:
+        for sandbox in list(_sessions.values()):
+            await sandbox.close()
+        _sessions.clear()
         stop.set()
         for worker in workers: worker.join(timeout=5)
 
@@ -107,9 +110,32 @@ async def unexpected_error(r,e):
 
 # Only the release package contains web/. Never register a catch-all SPA route.
 _web = Path(__file__).resolve().parents[1] / "web"
+_sessions = {}
 if (_web / "index.html").is_file():
+    # The demo runs only on an explicitly bound origin, never alongside public evaluation.
+    _origin = os.getenv("TOMATO_DEMO_ORIGIN", "")
+    _demo = bool(not config.ENABLE_EVAL and config.RATE_LIMIT and re.fullmatch(
+        r"https://[a-zA-Z0-9.-]+|http://127\.0\.0\.1:[0-9]{4,5}", _origin))
+    if _demo:
+        from .demo import gateway
+        _gateway, _sessions = gateway(_origin)
+        app.mount("/demo-api", _gateway)
+
+    _html_headers = {
+        "Cache-Control": "no-cache",
+        "Content-Security-Policy": "default-src 'self'; img-src 'self' data: https://tile.openstreetmap.org; "
+                                   "script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; frame-ancestors 'none'; "
+                                   "object-src 'none'; base-uri 'none'; form-action 'self'",
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "strict-origin-when-cross-origin",
+        "X-Frame-Options": "DENY",
+    }
+    _page = (_web / "index.html").read_bytes()
+    if _demo:
+        _page = _page.replace(b"</head>", b'<meta name="tomato-demo" content="enabled"></head>')
+
     def frontend_page():
-        return FileResponse(_web / "index.html", headers={"Cache-Control": "no-cache"})
+        return Response(_page, media_type="text/html", headers=_html_headers)
 
     for _route in ("/", "/demo", "/customer", "/restaurant", "/rider", "/engineering"):
         app.add_api_route(_route, frontend_page, methods=["GET", "HEAD"], include_in_schema=False)

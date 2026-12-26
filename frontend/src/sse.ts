@@ -1,3 +1,4 @@
+import { transport } from "./environment";
 import { useEffect, useState } from "react";
 import { order, record, type Actor, type Order } from "./api";
 export function parser(handle: (id: string, data: string) => void) {
@@ -46,14 +47,15 @@ export function useTrack(
       reset();
       try {
         const started = performance.now();
-        const response = await fetch(path, {
+        const route = transport(path, customer);
+        const response = await fetch(route.url, {
           headers: {
-            Authorization: "Bearer " + customer!.token,
+            ...route.headers,
             ...(cursor ? { "Last-Event-ID": cursor } : {}),
           },
           signal: AbortSignal.any([controller.signal, stream.signal]),
           redirect: "error",
-          credentials: "omit",
+          credentials: route.credentials,
         });
         if ([401, 403].includes(response.status)) {
           set("Authorization expired · Restart demo");

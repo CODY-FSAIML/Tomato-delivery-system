@@ -1,5 +1,5 @@
 import { lazy, Suspense, useState } from "react";
-import { local } from "./environment";
+import { interactive } from "./environment";
 import { createRoot } from "react-dom/client";
 import {
   ArrowUpRight,
@@ -45,7 +45,7 @@ function Home() {
             </a>
           </nav>
           <a className="btn dark" href="/demo">
-            {local ? "Launch demo" : "Preview"} <ArrowUpRight size={18} />
+            {interactive ? "Launch demo" : "Preview"} <ArrowUpRight size={18} />
           </a>
           <button
             className="toggle"
@@ -69,13 +69,15 @@ function Home() {
               to <em>doorstep.</em>
             </h1>
             <p>
-              {local
+              {interactive
                 ? "Order a meal, run the kitchen and ride along. Experience all three sides of food delivery in one live demo."
                 : "Browse sample kitchens and explore how dispatch works. Ordering and live tracking are available in the local demo."}
             </p>
             <div className="actions">
               <a className="btn" href="/demo">
-                {local ? "Launch interactive demo" : "Explore the preview"}{" "}
+                {interactive
+                  ? "Launch interactive demo"
+                  : "Explore the preview"}{" "}
                 <ArrowRight size={19} />
               </a>
               <a className="link" href="/engineering">

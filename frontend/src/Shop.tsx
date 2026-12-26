@@ -2,7 +2,7 @@ import { useState, useRef } from "react";
 import { Plus, Minus, ShoppingBag, Search } from "lucide-react";
 import { menu, venues, photo, categories } from "./menu";
 import type { Order } from "./api";
-import { local } from "./environment";
+import { interactive } from "./environment";
 const query = new URLSearchParams(location.search);
 export function Shop({
   checkout,
@@ -41,7 +41,7 @@ export function Shop({
   );
   function change(id: string, n: number) {
     key.current = "";
-    set({ ...cart, [id]: Math.min(99, Math.max(0, (cart[id] || 0) + n)) });
+    set({ ...cart, [id]: Math.min(5, Math.max(0, (cart[id] || 0) + n)) });
   }
   return (
     <div className="layout">
@@ -186,7 +186,7 @@ export function Shop({
             </h3>
             <button
               className="btn"
-              disabled={busy || !local}
+              disabled={busy || !interactive}
               onClick={() =>
                 checkout(
                   kitchen,
@@ -196,7 +196,7 @@ export function Shop({
                 )
               }
             >
-              {local ? "Create order" : "Checkout unavailable in preview"}
+              {interactive ? "Create order" : "Checkout unavailable in preview"}
             </button>
             <p>Simulated payment only</p>
           </>

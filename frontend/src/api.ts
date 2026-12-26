@@ -1,16 +1,17 @@
 import { z } from "zod";
-import { local } from "./environment";
-export { local };
+import { hosted, interactive, transport } from "./environment";
+export { interactive };
 const point = z.object({ lat: z.number(), lng: z.number() });
 export type Point = z.infer<typeof point>;
 const actor = z.object({
   id: z.string().uuid(),
-  token: z.string(),
+  token: z.string().optional(),
   capacity: z.number().optional(),
 });
 export type Actor = z.infer<typeof actor>;
 const session = z.object({
   near: point,
+  order: z.string().uuid().nullable().optional(),
   riders: actor.array().length(2),
   customers: actor.array().length(1),
   restaurants: actor.array().length(3),
@@ -104,23 +105,24 @@ export async function call<T>(
   key?: string,
   signal?: AbortSignal,
 ) {
-  if (!local && !["/health", "/ready"].includes(path))
+  if (!interactive && !["/health", "/ready"].includes(path))
     throw new Error(
       "Interactive demo requires the isolated local runner on port 4180.",
     );
   const start = performance.now(),
     method = body ? "POST" : "GET";
   const timeout = AbortSignal.timeout(12000);
-  const res = await fetch(path, {
+  const route = transport(path, a);
+  const res = await fetch(route.url, {
     method,
     signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
     redirect: "error",
-    credentials: "omit",
+    credentials: route.credentials,
     cache: "no-store",
     headers: {
       "Content-Type": "application/json",
       ...(path.startsWith("/_local/") ? { "X-Demo": "1" } : {}),
-      ...(a ? { Authorization: "Bearer " + a.token } : {}),
+      ...route.headers,
       ...(key ? { "Idempotency-Key": key } : {}),
     },
     body: JSON.stringify(body),
@@ -136,7 +138,9 @@ export async function call<T>(
   return parsed.data;
 }
 export const api = {
-  start: () => call(session, "/_local/start", undefined, {}),
+  start: () =>
+    call(session, hosted ? "/start" : "/_local/start", undefined, {}),
+  end: () => call(z.object({}), "/end", undefined, {}),
   health: (path: string, signal: AbortSignal) =>
     call(
       z.object({ status: z.string() }),
@@ -166,7 +170,12 @@ export const api = {
       key,
     ),
   pay: (a: Actor, id: string) =>
-    call(z.object({ paid: z.literal(true) }), "/_local/" + id, a, {}),
+    call(
+      z.object({ paid: z.literal(true) }),
+      hosted ? "/payment" : "/_local/" + id,
+      a,
+      {},
+    ),
   get: (a: Actor, id: string) => call(order, "/api/orders/" + id, a),
   change: (a: Actor, id: string, status: Order["status"]) =>
     call(order, "/api/orders/" + id + "/status", a, { status }),

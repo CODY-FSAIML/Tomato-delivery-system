@@ -1,5 +1,9 @@
 import { test, expect } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
+const packaged=process.env.TEST_PACKAGED==="1"
+if(packaged)test.afterEach(async({page})=>{
+ await page.request.post('/demo-api/end',{headers:{Origin:'http://127.0.0.1:4195','X-Demo':'1'},data:{}})
+})
 for (const width of [1440, 390])
   test("delivery " + width, async ({ page }) => {
     const errors: string[] = [];
@@ -16,7 +20,7 @@ for (const width of [1440, 390])
     const shot = async (name: string) => {
       await page.waitForTimeout(420);
       await page.screenshot({
-        path: "../docs/screens/" + name + "-" + width + ".jpg",
+        path: (packaged?"test-results/screens/":"../docs/screens/") + name + "-" + width + ".jpg",
         quality: 82,
       });
       expect(
@@ -36,7 +40,13 @@ for (const width of [1440, 390])
     await page.getByText("Choose dishes and create your order").waitFor();
     await shot("customer");
     await click("Add Hyderabadi biryani");
+    await shot("checkout")
     await click("Create order");
+    if(packaged){
+      await expect(page.getByText(/Connected/)).toBeVisible()
+      await page.reload()
+      await expect(page.getByText(/Connected/)).toBeVisible()
+    }
     await click("Simulate payment");
     await click("Switch to restaurant");
     await click("Accept order");
@@ -61,6 +71,9 @@ for (const width of [1440, 390])
     await expect(
       page.getByRole("heading", { name: "Delivered" }),
     ).toBeVisible();
+    await click("customer")
+    await expect(page.getByRole("heading", {name:"Delivered"})).toBeVisible()
+    await shot("delivered")
     await click("engineering");
     await page.getByText("Request inspector").waitFor();
     await expect(
