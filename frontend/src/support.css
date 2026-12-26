@@ -1,0 +1,67 @@
+.chat {
+  border-top: 1px solid var(--line);
+  margin-top: 22px;
+  padding-top: 20px;
+  font-size: 14px;
+}
+.chat p {
+  margin: 0 0 14px;
+}
+.conversation {
+  max-height: 300px;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.conversation:empty {
+  display: none;
+}
+.conversation .question,
+.conversation .reply,
+.conversation [role="alert"] {
+  white-space: pre-line;
+  border-radius: 16px 16px 16px 3px;
+  padding: 12px 15px;
+  background: var(--paper);
+  margin: 8px 6px 12px 0;
+}
+.conversation .question {
+  background: var(--ink);
+  color: white;
+  width: fit-content;
+  max-width: 90%;
+  margin-left: auto;
+  border-radius: 16px 16px 3px 16px;
+}
+.conversation strong {
+  display: block;
+  color: var(--green);
+  font-size: 12px;
+  margin-bottom: 5px;
+}
+.conversation [role="alert"] {
+  color: var(--red);
+}
+.conversation button {
+  display: block;
+  margin-top: 8px;
+}
+.suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 12px;
+}
+.suggestions button {
+  padding: 6px 10px;
+  font-size: 12px;
+}
+.chat input {
+  font-size: 16px;
+  font-weight: 500;
+}
+.chat .btn {
+  margin-top: 0;
+}
+aside.panel:has(.chat) {
+  position: static;
+}

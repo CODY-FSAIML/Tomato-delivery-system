@@ -81,12 +81,39 @@ def select_intent(name, question):
     return args['intent']
 
 
+def order_facts(data, question):
+    """Answer receipt questions locally. Never send item labels or prices to a model."""
+    q = ' '.join(question.casefold().split())
+    if re.search(r'\b(eta|where|arrive|delivery|late|delay|how much longer|how much time)\b', q):
+        return None
+    if re.search(r'\b(ordered|items?|contents?|quantit(?:y|ies)|dishes|portions?|receipt|cost|price|total|amount|bill)\b|how (many|much)|what (did i|is in my) order', q):
+        lines = []
+        for item in data.get('items', []):
+            name = item.get('name')
+            if not isinstance(name, str) or not name.strip():
+                name = 'Unnamed item'
+            label = f"{item['quantity']} × {name[:100]}"
+            if item.get('price') is not None:
+                label += f" at ₹{float(item['price']):,.2f} each"
+            lines.append(label)
+        receipt = '\n'.join(lines) or 'Item details unavailable.'
+        return f"{receipt}\nTotal: ₹{data['total']:,.2f}. Payment: {data['payment_status'].lower()}."
+    if re.search(r'\b(payment|paid|pay|unpaid|charged)\b', q):
+        return f"Payment is {data['payment_status'].lower()}. Order total: ₹{data['total']:,.2f}."
+    if re.search(r'\b(assigned|assignment|who is my rider|do i have a rider)\b', q):
+        if data['status'] in ('CANCELLED', 'DELIVERED'):
+            return f"This order is {data['status'].lower()}."
+        return 'A rider is assigned.' if data['rider_id'] else 'No rider has been assigned yet.'
+    return None
+
+
 def ask(actor,order_id,question):
     data=get_order_context(actor,order_id)
+    facts=order_facts(data,question)
     intent='late' if any(x in question.lower() for x in ('late','delay','slow','taking','why')) else 'where'
     mode='deterministic_tool'
     name = provider()
-    if (name == 'gemini' and os.getenv('GEMINI_API_KEY')) or (name == 'openai' and os.getenv('OPENAI_API_KEY')):
+    if facts is None and ((name == 'gemini' and os.getenv('GEMINI_API_KEY')) or (name == 'openai' and os.getenv('OPENAI_API_KEY'))):
         try:
             selected = select_intent(name, question)
         except Exception:
@@ -101,4 +128,6 @@ def ask(actor,order_id,question):
     if intent=='late': answer+=' We cannot confirm that the order is late without a promised delivery time.'
     if data['eta_minutes'] is not None: answer+=f" Estimated remaining time: {data['eta_minutes']} minutes (approximate)."
     else: answer+=' A live ETA is not currently available.'
+    if facts is not None:
+        answer=facts
     return {'answer':answer,'order_id':order_id,'status':data['status'],'rider_location':data['location'],'delay_reason':reason,'eta_minutes':data['eta_minutes'],'tool_calls':[{'name':'get_order_context','order_id':order_id},{'name':'classify_delay','result':reason}],'mode':mode}
