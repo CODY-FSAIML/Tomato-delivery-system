@@ -273,6 +273,34 @@ def test_quota_and_diagnostics(client,monkeypatch):
     assert result.status_code==429 and int(result.headers['Retry-After'])>0
 
 
+def test_demo_429_preserves_retry_header():
+    from fastapi.testclient import TestClient
+    from http.cookies import SimpleCookie
+    from app.demo import gateway
+
+    app, sessions = gateway('https://demo.example')
+    origin = 'https://demo.example'
+    headers = {
+        'Host': 'demo.example',
+        'Origin': origin,
+        'X-Demo': '1',
+        'Sec-Fetch-Site': 'same-origin',
+        'Content-Type': 'application/json',
+    }
+    with TestClient(app) as demo:
+        first = demo.post('/start', headers=headers, json={})
+        assert first.status_code == 200
+        cookies = SimpleCookie()
+        cookies.load(first.headers['set-cookie'])
+        cookie_name = next(iter(cookies))
+        cookie_headers = {**headers, 'Cookie': f'{cookie_name}={cookies[cookie_name].value}'}
+        second = demo.post('/start', headers=headers, json={})
+        assert second.status_code == 429
+        assert int(second.headers['Retry-After']) > 0
+        end = demo.post('/end', headers=cookie_headers, json={})
+        assert end.status_code == 200
+
+
 def test_docs(client):
     paths=client.get('/openapi.json').json()['paths']
     for route in ['/api/orders','/api/payments/webhook']:
