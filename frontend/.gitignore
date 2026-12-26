@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.photos/
+.sheet.jpg
+test-results/
+playwright-report/
+.lh*
+*.log
+.qa*
+*.zip
