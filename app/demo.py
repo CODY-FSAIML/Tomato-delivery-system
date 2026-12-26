@@ -28,9 +28,10 @@ TTL = 900
 NO_STORE = {'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'}
 
 
-def require(condition, status=403):
+def require(condition, status=403, retry_after=None):
     if not condition:
-        raise HTTPException(status)
+        headers = {'Retry-After': str(retry_after)} if retry_after is not None else None
+        raise HTTPException(status, headers=headers)
 
 
 def limit(events, capacity, seconds):
@@ -205,7 +206,7 @@ def gateway(origin):
     """Single process, bounded admission. Never point this at an existing service."""
     api = FastAPI(openapi_url=None)
     active = {}
-    starts = deque()
+    starts = {}
     admission = asyncio.Lock()
     secure = origin.startswith('https://')
     cookie = '__Host-tomato' if secure else 'tomato-loopback'
@@ -242,12 +243,14 @@ def gateway(origin):
             require(isinstance(data, dict), 422)
         session = active.get(request.cookies.get(cookie))
         if operation == 'start' and data == {}:
-            require(not admission.locked(), 429)
+            require(not admission.locked(), 429, retry_after=1)
             async with admission:
                 if session and session.deadline > time.monotonic():
                     return JSONResponse(dict(session.info, order=session.oid), headers=NO_STORE)
-                require(not active, 429)
-                limit(starts, 2, 600)
+                require(not active, 429, retry_after=60)
+                client = request.client.host if request.client else 'unknown'
+                client_starts = starts.setdefault(client, deque())
+                limit(client_starts, 2, 600)
                 session = Session()
                 try:
                     await asyncio.wait_for(session.open(), 10)

@@ -101,7 +101,13 @@ def metrics(a=Depends(current)):
 @app.exception_handler(RequestValidationError)
 async def validation_error(r,e): return error(422,'VALIDATION_ERROR','Invalid request',[{'field':'.'.join(map(str,x['loc'])),'message':x['msg']} for x in e.errors()])
 @app.exception_handler(HTTPException)
-async def http_error(r,e): return error(e.status_code,'HTTP_ERROR',str(e.detail))
+async def http_error(r,e):
+    response=error(e.status_code,'HTTP_ERROR',str(e.detail))
+    if e.headers:
+        for name,value in e.headers.items():
+            if name.lower() in {'retry-after','allow','www-authenticate'}:
+                response.headers[name]=value
+    return response
 @app.exception_handler(IntegrityError)
 async def integrity_error(r,e): return error(409,'CONFLICT','Request conflicts with existing data')
 @app.exception_handler(Exception)
